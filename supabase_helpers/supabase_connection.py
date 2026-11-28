@@ -20,8 +20,12 @@ print("SUPABASE ANON KEY LOADED:", bool(os.getenv("SUPABASE_KEY")))
 print("SUPABASE SERVICE KEY LOADED:", bool(SUPABASE_SERVICE_KEY))
 print("=====================================")
 
-SUPABASE_URL = os.getenv('SUPABASE_URL')
-SUPABASE_KEY = os.getenv('SUPABASE_KEY')
+SUPABASE_URL = os.getenv('SUPABASE_URL') or os.getenv('VITE_SUPABASE_URL')
+SUPABASE_KEY = (
+    os.getenv('SUPABASE_KEY')
+    or os.getenv('SUPABASE_ANON_KEY')
+    or os.getenv('VITE_SUPABASE_ANON_KEY')
+)
 
 
 if not SUPABASE_URL or not SUPABASE_KEY:

@@ -17,13 +17,20 @@ Remove from main.py:
 """
 
 from datetime import datetime
+import re
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.security import HTTPAuthorizationCredentials
 
 from auth.utils import get_current_user, is_true
-from supabase_helpers.supabase_connection import supabase as _supabase, supabase_admin as _supabase_admin
+from supabase_helpers.supabase_connection import (
+    SUPABASE_KEY,
+    SUPABASE_URL,
+    create_client,
+    supabase as _supabase,
+    supabase_admin as _supabase_admin,
+)
 from people import get_person_leader_fields, get_person_leaders
 
 router = APIRouter(tags=["profile"])
@@ -96,6 +103,17 @@ def _resolve_leader_obj(leader_id: Optional[str], users_by_id: dict) -> Optional
     }
 
 
+def _can_manage_profile(user: dict) -> bool:
+    if is_true(user.get("is_supreme_admin")):
+        return True
+    roles = re.split(r"[,|/]", str(user.get("role") or ""))
+    normalized_roles = [re.sub(r"[\s_-]", "", role).lower() for role in roles]
+    return any(
+        role in {"admin", "leader"} or bool(re.fullmatch(r"leader(?:at)?\d+", role))
+        for role in normalized_roles
+    )
+
+
 # ─── GET /profile/{user_id} ───────────────────────────────────────────────────
 
 @router.get("/profile/{user_id}")
@@ -134,9 +152,7 @@ async def get_profile(
     user = rows[0]
 
     # ── Resolve leader IDs → names ─────────────────────────────────────────
-
-    leaders = get_person_leader_fields(current_user.get("person_id"))
-    print("LEADERS =====", leaders)
+    leaders = get_person_leader_fields(user.get("person_id")) or {}
 
     leader_at_1 = leaders.get("Leader @1")
     leader_at_12 = leaders.get("Leader @12")
@@ -144,7 +160,10 @@ async def get_profile(
     # ── Also try to enrich invited_by from People table ───────────────────
     invited_by = user.get("invited_by", "")
     if not invited_by and leader_at_1:
-        invited_by = f"{leader_at_1['name']} {leader_at_1['surname']}".strip()
+        if isinstance(leader_at_1, dict):
+            invited_by = f"{leader_at_1.get('name', '')} {leader_at_1.get('surname', '')}".strip()
+        else:
+            invited_by = str(leader_at_1).strip()
 
     base = _format_user(user)
     base["invited_by"] = invited_by
@@ -207,28 +226,24 @@ async def update_profile(
         raise HTTPException(status_code=404, detail="User not found")
 
     # ── Build update payload from allowed fields only ──────────────────────
-    ALLOWED = {
-        "name", "surname", "date_of_birth", "home_address",
-        "phone_number", "invited_by", "gender",
-        "email", "organization", "Organization",
-    }
+    if "email" in profile_update:
+        raise HTTPException(
+            status_code=400,
+            detail="Email changes must be completed through the verified account email flow",
+        )
+
+    allowed_fields = {"phone_number", "home_address"}
+    if _can_manage_profile(current_user):
+        allowed_fields.update({"name", "surname", "date_of_birth", "gender"})
+
     payload: dict = {}
 
-    for field in ALLOWED:
+    for field in allowed_fields:
         if field in profile_update and profile_update[field] is not None:
             value = profile_update[field]
             if field == "gender":
                 value = _normalize_gender(value)
             payload[field] = value
-
-    # Keep both Organization (capital O) and organization in sync
-    if "organization" in payload and "Organization" not in payload:
-        payload["Organization"] = payload["organization"]
-    elif "Organization" in payload and "organization" not in payload:
-        payload["organization"] = payload["Organization"]
-
-    if "organization" in payload:
-        payload["org_id"] = payload["organization"].lower().replace(" ", "-")
 
     if not payload:
         # Nothing to update — just return current state
@@ -237,7 +252,17 @@ async def update_profile(
     payload["updated_at"] = datetime.utcnow().isoformat()
 
     try:
-        _supabase_admin.table("Users").update(payload).eq("_id", user_id).execute()
+        result = (
+            _supabase_admin.table("Users")
+            .update(payload)
+            .eq("_id", user_id)
+            .select("_id")
+            .execute()
+        )
+        if not result.data:
+            raise HTTPException(status_code=500, detail="Profile changes were not saved")
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Profile update failed: {e}")
 
@@ -255,8 +280,7 @@ async def upload_avatar(
     """
     Upload a profile picture.
     Stores the image in Supabase Storage bucket 'avatars' and saves the public
-    URL to Users.profile_picture.  Falls back to base64 data-url if storage
-    upload fails (e.g. bucket not yet created).
+    URL to Users.profile_picture.
     """
     token_user_id = current_user.get("user_id") or current_user.get("_id")
     is_supreme    = current_user.get("is_supreme_admin", False)
@@ -272,11 +296,19 @@ async def upload_avatar(
     if len(contents) > 5 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="File too large — maximum 5 MB")
 
+    user_result = (
+        _supabase_admin.table("Users")
+        .select("_id")
+        .eq("_id", user_id)
+        .limit(1)
+        .execute()
+    )
+    if not user_result.data:
+        raise HTTPException(status_code=404, detail="User not found")
+
     ext       = (avatar.content_type or "image/png").split("/")[-1] or "png"
     storage_path = f"{user_id}/avatar.{ext}"
-    avatar_url: str
 
-    # ── Try Supabase Storage first ─────────────────────────────────────────
     try:
         _supabase_admin.storage.from_("avatars").upload(
             storage_path, contents,
@@ -284,18 +316,25 @@ async def upload_avatar(
         )
         pub = _supabase_admin.storage.from_("avatars").get_public_url(storage_path)
         avatar_url = f"{pub}?t={int(datetime.utcnow().timestamp())}"
-    except Exception as storage_err:
-        # Graceful fallback — encode as data-url
-        import base64
-        b64 = base64.b64encode(contents).decode("utf-8")
-        avatar_url = f"data:{avatar.content_type};base64,{b64}"
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Avatar storage upload failed: {e}")
 
     # ── Persist URL in Users row ───────────────────────────────────────────
     try:
-        _supabase_admin.table("Users").update({
-            "profile_picture": avatar_url,
-            "updated_at": datetime.utcnow().isoformat(),
-        }).eq("_id", user_id).execute()
+        result = (
+            _supabase_admin.table("Users")
+            .update({
+                "profile_picture": avatar_url,
+                "updated_at": datetime.utcnow().isoformat(),
+            })
+            .eq("_id", user_id)
+            .select("_id")
+            .execute()
+        )
+        if not result.data:
+            raise HTTPException(status_code=500, detail="Avatar URL was not saved")
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to save avatar URL: {e}")
 
@@ -323,32 +362,42 @@ async def change_password(
     if not is_supreme and not is_admin and str(token_user_id) != str(user_id):
         raise HTTPException(status_code=403, detail="Not authorized to update this profile")
 
+    current_password = password_data.get("currentPassword") or password_data.get("current_password")
     new_password = password_data.get("newPassword") or password_data.get("new_password")
     if not new_password:
         raise HTTPException(status_code=400, detail="newPassword is required")
     if len(new_password) < 8:
         raise HTTPException(status_code=400, detail="Password must be at least 8 characters")
 
-    # Look up the Supabase Auth UUID for this user (stored in Users._id or supabase_uuid)
-    supabase_uuid = current_user.get("supabase_uuid")
-    if not supabase_uuid or str(token_user_id) != str(user_id):
-        # Admin changing someone else's password — look up their auth UUID via email
+    is_own_account = str(token_user_id) == str(user_id)
+    if is_own_account and not current_password:
+        raise HTTPException(status_code=400, detail="currentPassword is required")
+
+    try:
+        res = (
+            _supabase_admin.table("Users")
+            .select("_id, email")
+            .eq("_id", user_id)
+            .limit(1)
+            .execute()
+        )
+        target = res.data[0] if res.data else None
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"User lookup failed: {e}")
+
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    supabase_uuid = current_user.get("supabase_uuid") if is_own_account else None
+    if is_own_account:
         try:
-            res = (
-                _supabase_admin.table("Users")
-                .select("_id, email")
-                .eq("_id", user_id)
-                .limit(1)
-                .execute()
-            )
-            target = res.data[0] if res.data else None
-        except Exception as e:
-            raise HTTPException(status_code=500, detail=f"User lookup failed: {e}")
-
-        if not target:
-            raise HTTPException(status_code=404, detail="User not found")
-
-        # Use admin API to find auth user by email
+            create_client(SUPABASE_URL, SUPABASE_KEY).auth.sign_in_with_password({
+                "email": target["email"],
+                "password": current_password,
+            })
+        except Exception:
+            raise HTTPException(status_code=400, detail="Current password is incorrect")
+    else:
         try:
             auth_users = _supabase_admin.auth.admin.list_users()
             supabase_uuid = next(
@@ -358,8 +407,8 @@ async def change_password(
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"Auth user lookup failed: {e}")
 
-        if not supabase_uuid:
-            raise HTTPException(status_code=404, detail="Auth user not found for this account")
+    if not supabase_uuid:
+        raise HTTPException(status_code=404, detail="Auth user not found for this account")
 
     # ── Update password via Supabase Admin Auth API ────────────────────────
     try:

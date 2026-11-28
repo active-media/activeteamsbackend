@@ -9101,60 +9101,6 @@ async def get_users_by_organization(
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error uploading avatar: {str(e)}")
 
-@app.put("/users/{user_id}/password")
-async def change_password(
-    user_id: str,
-    password_data: dict,
-    current_user: dict = Depends(get_current_user)
-):
-    """Change user password - uses consistent authentication"""
-    try:
-        # Verify user owns this account
-        token_user_id = current_user.get("user_id")
-       
-        if not token_user_id or token_user_id != user_id:
-            raise HTTPException(status_code=403, detail="Not authorized to update this profile")
-
-        if not ObjectId.is_valid(user_id):
-            raise HTTPException(status_code=400, detail="Invalid user ID")
-
-        current_password = password_data.get("currentPassword")
-        new_password = password_data.get("newPassword")
-
-        if not current_password or not new_password:
-            raise HTTPException(status_code=400, detail="Current password and new password are required")
-
-        # Basic password validation
-        if len(new_password) < 8:
-            raise HTTPException(status_code=400, detail="New password must be at least 8 characters long")
-
-        # Get user and verify current password
-        user = await users_collection.find_one({"_id": ObjectId(user_id)})
-        if not user:
-            raise HTTPException(status_code=404, detail="User not found")
-
-        # Verify current password
-        if not verify_password(current_password, user["password"]):
-            raise HTTPException(status_code=400, detail="Current password is incorrect")
-
-        # Hash new password and update
-        hashed_new_password = hash_password(new_password)
-       
-        result = await users_collection.update_one(
-            {"_id": ObjectId(user_id)},
-            {"$set": {"password": hashed_new_password}}
-        )
-
-        if result.modified_count == 0:
-            raise HTTPException(status_code=500, detail="Failed to update password")
-
-        return {"message": "Password updated successfully"}
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error changing password: {str(e)}")
-
 @app.put("/people/{person_id}/staff-intern")
 async def update_staff_intern(
     person_id: str,

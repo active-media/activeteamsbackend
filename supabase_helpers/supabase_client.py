@@ -4,8 +4,6 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-SUPABASE_URL = os.getenv('SUPABASE_URL')
-SUPABASE_KEY = os.getenv('SUPABASE_KEY')
 SUPABASE_SERVICE_KEY = (
     os.getenv('SUPABASE_SERVICE_ROLE_KEY')
     or os.getenv('SUPABASE_SECRET_KEY')
@@ -13,6 +11,12 @@ SUPABASE_SERVICE_KEY = (
 )
 if not SUPABASE_SERVICE_KEY and (os.getenv('SUPABASE_KEY') or '').startswith('sb_secret_'):
     SUPABASE_SERVICE_KEY = os.getenv('SUPABASE_KEY')
+SUPABASE_URL = os.getenv('SUPABASE_URL') or os.getenv('VITE_SUPABASE_URL')
+SUPABASE_KEY = (
+    os.getenv('SUPABASE_KEY')
+    or os.getenv('SUPABASE_ANON_KEY')
+    or os.getenv('VITE_SUPABASE_ANON_KEY')
+)
 
 print("SUPABASE URL:", SUPABASE_URL)
 print("SUPABASE ANON KEY loaded:", bool(SUPABASE_KEY))
@@ -25,5 +29,4 @@ if not SUPABASE_URL or not SUPABASE_KEY:
 supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 
 # Service role client — bypasses RLS, used for admin operations and auth validation
-supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 supabase_admin: Client = create_client(SUPABASE_URL, SUPABASE_SERVICE_KEY or SUPABASE_KEY)
