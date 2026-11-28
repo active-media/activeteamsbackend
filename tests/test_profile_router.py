@@ -104,6 +104,68 @@ def test_profile_email_change_is_rejected(monkeypatch):
     assert client.updated_payload is None
 
 
+def test_leader_at_role_format_can_update_name():
+    assert profile_router._can_manage_profile({"role": "Leader@12"})
+
+
+def test_leader_at_12_profile_update_saves_name(monkeypatch):
+    client = FakeSupabase(make_user())
+    monkeypatch.setattr(profile_router, "_supabase_admin", client)
+    monkeypatch.setattr(profile_router, "get_person_leader_fields", lambda _person_id: None)
+
+    asyncio.run(profile_router.update_profile(
+        "user-1",
+        {"name": "New Name"},
+        {"user_id": "user-1", "role": "Leader@12"},
+    ))
+
+    assert client.updated_payload["name"] == "New Name"
+
+
+def test_profile_uses_root_path_leader_name_instead_of_cached_label(monkeypatch):
+    user = make_user(person_id="person-1", invited_by="")
+
+    class LeaderQuery:
+        def __init__(self, table_name):
+            self.table_name = table_name
+            self.filters = {}
+
+        def select(self, *_args):
+            return self
+
+        def eq(self, field, value):
+            self.filters[field] = value
+            return self
+
+        def limit(self, *_args):
+            return self
+
+        def execute(self):
+            if self.table_name == "Users":
+                return FakeResult([user])
+            if self.filters.get("_id") == "person-1":
+                return FakeResult([{"LeaderPath[0]": "leader-1"}])
+            if self.filters.get("_id") == "leader-1":
+                return FakeResult([{"Name": "Correct", "Surname": "Leader"}])
+            return FakeResult([])
+
+    class LeaderSupabase:
+        def table(self, table_name):
+            return LeaderQuery(table_name)
+
+    monkeypatch.setattr(profile_router, "_supabase_admin", LeaderSupabase())
+    monkeypatch.setattr(
+        profile_router,
+        "get_person_leader_fields",
+        lambda _person_id: {"Leader @1": "Stale Leader"},
+    )
+
+    profile = asyncio.run(profile_router.get_profile("user-1", {"user_id": "user-1"}))
+
+    assert profile["leaders"]["leaderAt1"] == "Correct Leader"
+    assert profile["invited_by"] == "Correct Leader"
+
+
 def test_password_change_requires_and_verifies_current_password(monkeypatch):
     client = FakeSupabase(make_user())
     monkeypatch.setattr(profile_router, "_supabase_admin", client)

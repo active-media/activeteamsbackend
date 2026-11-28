@@ -18,7 +18,7 @@ Remove from main.py:
 
 from datetime import datetime
 import re
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.security import HTTPAuthorizationCredentials
@@ -107,11 +107,60 @@ def _can_manage_profile(user: dict) -> bool:
     if is_true(user.get("is_supreme_admin")):
         return True
     roles = re.split(r"[,|/]", str(user.get("role") or ""))
-    normalized_roles = [re.sub(r"[\s_-]", "", role).lower() for role in roles]
+    normalized_roles = [re.sub(r"[\s_@-]", "", role).lower() for role in roles]
     return any(
         role in {"admin", "leader"} or bool(re.fullmatch(r"leader(?:at)?\d+", role))
         for role in normalized_roles
     )
+
+
+def _resolve_root_leader_name(person_id: Optional[str], fallback: Any = None) -> Any:
+    if not person_id:
+        return fallback
+
+    try:
+        person_result = (
+            _supabase_admin.table("People")
+            .select("*")
+            .eq("_id", str(person_id))
+            .limit(1)
+            .execute()
+        )
+        person = (person_result.data or [None])[0]
+        if not person:
+            person_result = (
+                _supabase_admin.table("People")
+                .select("*")
+                .eq("person_id", str(person_id))
+                .limit(1)
+                .execute()
+            )
+            person = (person_result.data or [None])[0]
+        if not person:
+            return fallback
+
+        root_id = person.get("LeaderPath[0]")
+        path = person.get("LeaderPath")
+        if not root_id and isinstance(path, (list, tuple)) and path:
+            root_id = path[0]
+        if not root_id:
+            return fallback
+
+        leader_result = (
+            _supabase_admin.table("People")
+            .select("Name, Surname")
+            .eq("_id", str(root_id))
+            .limit(1)
+            .execute()
+        )
+        leader = (leader_result.data or [None])[0]
+        if not leader:
+            return fallback
+
+        full_name = f"{leader.get('Name') or ''} {leader.get('Surname') or ''}".strip()
+        return full_name or fallback
+    except Exception:
+        return fallback
 
 
 # ─── GET /profile/{user_id} ───────────────────────────────────────────────────
@@ -154,7 +203,10 @@ async def get_profile(
     # ── Resolve leader IDs → names ─────────────────────────────────────────
     leaders = get_person_leader_fields(user.get("person_id")) or {}
 
-    leader_at_1 = leaders.get("Leader @1")
+    leader_at_1 = _resolve_root_leader_name(
+        user.get("person_id"),
+        leaders.get("Leader @1"),
+    )
     leader_at_12 = leaders.get("Leader @12")
     leader_at_144 = leaders.get("Leader @144")
     # ── Also try to enrich invited_by from People table ───────────────────
