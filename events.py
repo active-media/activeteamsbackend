@@ -562,10 +562,11 @@ async def get_cell_events(
 
         personal_cells_params = {
             "p_event_type_id": event_type_id,
-            # "p_status": status,
-            # "p_day": today_day,
+            "p_person_id": current_user.get("person_id"),
+            "p_full_name":f"{current_user.get("name")} {current_user.get("surname")}",
             "p_leader_email": user_email
         }
+        
 
         disciples_cells_params = {
             "p_event_type_id": event_type_id,
@@ -620,9 +621,10 @@ async def get_cell_events(
             )
             print(len(event_sessions))
         elif personal_cells and not disciples_cells:
-            print("getting personal cells")
+            print("getting personal cells",personal_cells_params)
             #getting events of leader:
             events = supabase.rpc("get_personal_unique_events", personal_cells_params).execute().data
+            print("number of events found: ",len(events))
             fetched_event_ids = [
                 event.get("event_id") for event in events
             ]
@@ -636,6 +638,8 @@ async def get_cell_events(
         elif disciples_cells:
             print("getting disciples cells")
             events = supabase.rpc("get_disciples_cells",disciples_cells_params).execute().data
+            print("number of events found: ",len(events))
+
             for i in events:
                 session = supabase.table("event_sessions").select("*").gte("session_date", start_str).lte("session_date", end_str).eq("event_name", i.get("event_name")).eq("status", status).execute().data
                 if session:
@@ -3035,8 +3039,6 @@ async def update_persistent_attendees(
         # Work on a shallow copy to avoid mutating caller data
         attendee_data = dict(attendee)
         attendee_data.pop("id", None)
-        attendee_data.pop("leader12", None)
-        attendee_data.pop("leader144", None)
 
         print("ATTENDEE (sanitized)", attendee_data)
 
