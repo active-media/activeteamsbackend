@@ -100,6 +100,127 @@ def test_scheduled_pdf_supports_all_report_types(monkeypatch, report_type, canon
     assert received == [canonical]
 
 
+def test_scheduled_cells_xlsx_uses_exporter_date_parameter_names(monkeypatch):
+    received = []
+
+    def build_cells_excel(**kwargs):
+        received.append(kwargs)
+        return b"xlsx-bytes"
+
+    monkeypatch.setattr("supabase_helpers.excel_export.build_cells_excel", build_cells_excel)
+    monkeypatch.setattr(
+        "reporting_core.periods.resolve_period",
+        lambda *_args: SimpleNamespace(
+            start=datetime(2025, 2, 1).date(),
+            end=datetime(2025, 2, 28).date(),
+        ),
+    )
+
+    result = runner._generate_report({
+        "report_type": "cells_graph",
+        "format": "xlsx",
+        "frequency": "monthly",
+        "Organization": "Example Org",
+    })
+
+    assert result == b"xlsx-bytes"
+    assert received == [{
+        "org_filter": {"Organization": "Example Org"},
+        "start_date": "2025-02-01",
+        "end_date": "2025-02-28",
+        "visible_leader_ids": None,
+        "campus": None,
+    }]
+
+
+def test_scheduled_school_cell_xlsx_uses_exporter_signature(monkeypatch):
+    received = []
+
+    def build_school_cell_excel(org_filter, start_date, end_date, visible_leader_ids=None):
+        received.append((org_filter, start_date, end_date, visible_leader_ids))
+        return b"xlsx-bytes"
+
+    monkeypatch.setattr(
+        "supabase_helpers.school_cell_report.build_school_cell_excel",
+        build_school_cell_excel,
+    )
+    monkeypatch.setattr(
+        "reporting_core.periods.resolve_period",
+        lambda *_args: SimpleNamespace(
+            start=datetime(2025, 2, 1).date(),
+            end=datetime(2025, 2, 28).date(),
+        ),
+    )
+
+    result = runner._generate_report({
+        "report_type": "school_cell_report",
+        "format": "xlsx",
+        "frequency": "monthly",
+        "Organization": "Example Org",
+    })
+
+    assert result == b"xlsx-bytes"
+    assert received == [(
+        {"Organization": "Example Org"},
+        "2025-02-01",
+        "2025-02-28",
+        None,
+    )]
+
+
+@pytest.mark.parametrize("fmt", ["xlsx", "csv"])
+def test_scheduled_twelve_tasks_uses_resolved_period(monkeypatch, tmp_path, fmt):
+    received = []
+    resolved = SimpleNamespace(
+        token="previous7",
+        start=datetime(2025, 2, 1).date(),
+        end=datetime(2025, 2, 7).date(),
+    )
+    monkeypatch.setattr("reporting_core.periods.resolve_period", lambda *_args: resolved)
+
+    def get_report(*args, **kwargs):
+        received.append((args, kwargs))
+        return {"people": []}
+
+    monkeypatch.setattr("Reports.twelve_tasks.sb_get_twelve_tasks_report", get_report)
+    if fmt == "xlsx":
+        output_path = tmp_path / "report.xlsx"
+        monkeypatch.setattr(runner.tempfile, "mktemp", lambda **_kwargs: str(output_path))
+
+        def export_report(_report, path):
+            output_path.write_bytes(b"xlsx-bytes")
+
+        monkeypatch.setattr("Reports.twelve_tasks.export_twelve_tasks_xlsx", export_report)
+
+    result = runner._generate_report({
+        "report_type": "twelve_tasks_report",
+        "format": fmt,
+        "frequency": "daily",
+        "Organization": "Example Org",
+    })
+
+    assert received[0][0][0] == "previous7"
+    if fmt == "xlsx":
+        assert result == b"xlsx-bytes"
+        assert received[0] == (
+            (
+                "previous7",
+                "Example Org",
+                None,
+                datetime(2025, 2, 1).date(),
+                datetime(2025, 2, 7).date(),
+                None,
+            ),
+            {"nullable_targets": False},
+        )
+    else:
+        assert result.startswith(b"Name,This Week,Target")
+        assert received[0] == (
+            ("previous7", "Example Org", None, None, None, None, True),
+            {},
+        )
+
+
 def test_run_due_schedules_skips_schedules_not_due_today(monkeypatch):
     tomorrow = datetime.now(runner.SAST).date() + timedelta(days=1)
     schedule = {

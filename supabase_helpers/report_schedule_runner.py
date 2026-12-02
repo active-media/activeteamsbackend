@@ -285,10 +285,9 @@ def _generate_report(schedule: dict) -> bytes:
         if fmt == "xlsx":
             return build_school_cell_excel(
                 org_filter=org_filter,
-                start=start,
-                end=end,
+                start_date=start,
+                end_date=end,
                 visible_leader_ids=None,
-                campus=None,
             )
         if fmt == "csv":
             data = sb_get_school_cell_report(org_filter=org_filter, start=start, end=end, visible_leader_ids=None)
@@ -306,11 +305,10 @@ def _generate_report(schedule: dict) -> bytes:
         from reporting_core.periods import resolve_period
 
         resolved = resolve_period("previous7", None, None)
-        start2, end2 = resolved.start.isoformat(), resolved.end.isoformat()
 
         if fmt == "xlsx":
             report = sb_get_twelve_tasks_report(
-                period.token, org, None, start2, end2, None, nullable_targets=False,
+                resolved.token, org, None, resolved.start, resolved.end, None, nullable_targets=False,
             )
             handle = tempfile.mktemp(suffix=".xlsx")
             try:
@@ -322,7 +320,7 @@ def _generate_report(schedule: dict) -> bytes:
                 if os.path.exists(handle):
                     os.unlink(handle)
         if fmt == "csv":
-            report = sb_get_twelve_tasks_report(period.token, org, None, None, None, None, True)
+            report = sb_get_twelve_tasks_report(resolved.token, org, None, None, None, None, True)
             output = io.StringIO(newline="")
             writer = csv.writer(output)
             writer.writerow(["Name", "This Week", "Target"])
@@ -336,8 +334,8 @@ def _generate_report(schedule: dict) -> bytes:
         if fmt == "xlsx":
             return build_cells_excel(
                 org_filter=org_filter,
-                start=start,
-                end=end,
+                start_date=start,
+                end_date=end,
                 visible_leader_ids=None,
                 campus=None,
             )

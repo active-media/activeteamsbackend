@@ -157,7 +157,7 @@ def dashboard_envelope(
             },
             {
                 "key": "active_cells_trend",
-                "title": "No. of running Cells Trend",
+                "title": "No. of captured Cells Trend",
                 "type": "line",
                 "points": [
                     {"x": labels[index], "y": _number(weekly_cells[index]) if index < len(weekly_cells) else None}
