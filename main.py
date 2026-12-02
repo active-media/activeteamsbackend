@@ -84,7 +84,7 @@ MAX_RANGE_WEEKS = 156
 def get_org_from_user(current_user: dict):
     if current_user.get("role") == "super_admin":
         return None, None, set(), True
-    raw = (
+    raw = str(
         current_user.get("org_id") or
         current_user.get("Organization") or
         current_user.get("Organisation") or
@@ -179,21 +179,15 @@ def sanitize_document(doc):
                     v[i] = None
     return doc
 
-def serialize_doc(doc: dict) -> dict:
+def serialize_cache_doc(value):
     """Recursively convert ObjectId values to strings for JSON serialization."""
-    if not isinstance(doc, dict):
-        return doc
-    out = {}
-    for k, v in doc.items():
-        if isinstance(v, ObjectId):
-            out[k] = str(v)
-        elif isinstance(v, dict):
-            out[k] = serialize_doc(v)
-        elif isinstance(v, list):
-            out[k] = [serialize_doc(i) if isinstance(i, dict) else str(i) if isinstance(i, ObjectId) else i for i in v]
-        else:
-            out[k] = v
-    return out
+    if isinstance(value, ObjectId):
+        return str(value)
+    if isinstance(value, dict):
+        return {key: serialize_cache_doc(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [serialize_cache_doc(item) for item in value]
+    return value
 
 DB_NAME = os.getenv("DB_NAME", "active-teams-db")
 consolidations_collection = db.get_collection("consolidations")
@@ -914,15 +908,15 @@ async def get_cached_people(
             aliases = []
             is_super_admin = True  # fail-open so data is still returned
  
-        org_label = current_user.get("Organization") or current_user.get("org_id") or "ALL"
+        org_label = str(current_user.get("Organization") or current_user.get("org_id") or "ALL")
  
         def filter_by_org(data: list) -> list:
             if is_super_admin or not aliases:
-                return [serialize_doc(p) for p in data]
+                return [serialize_cache_doc(p) for p in data]
             result = []
             for p in data:
-                p = serialize_doc(p)
-                person_org = (
+                p = serialize_cache_doc(p)
+                person_org = str(
                     p.get("org_id") or p.get("Org_id") or p.get("orgId") or
                     p.get("Organization") or p.get("Organisation") or
                     p.get("organization") or p.get("organisation") or ""
@@ -1175,7 +1169,7 @@ async def get_cache_status():
     }
   
 @app.post("/forgot-password")
-async def forgot_password(payload: ForgotPasswordRequest, background_tasks: BackgroundTasks):
+async def forgot_password(payload: ForgotPasswordRequest):
     logger.info(f"Forgot password requested for email: {payload.email}")
    
     # Find the user by email
@@ -1195,10 +1189,22 @@ async def forgot_password(payload: ForgotPasswordRequest, background_tasks: Back
 
     logger.info(f"Reset link generated for {payload.email}")
 
-    background_tasks.add_task(send_reset_email, payload.email, recipient_name, reset_link)
-    logger.info(f"Reset email task scheduled for {payload.email}")
+    sent = await asyncio.to_thread(
+        send_reset_email,
+        payload.email,
+        recipient_name,
+        reset_link,
+    )
 
-    return {"message": "If your email exists, a reset link has been sent."}
+    if not sent:
+        logger.error("Password reset email could not be sent")
+        raise HTTPException(
+            status_code=502,
+            detail="The password reset email could not be sent. Please try again later.",
+        )
+
+    logger.info(f"Reset email sent successfully to {payload.email}")
+    return {"message": "A password reset link has been sent to your email."}
 
 # ---------------- Reset Password ----------------
 @app.post("/reset-password")

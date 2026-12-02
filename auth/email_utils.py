@@ -22,7 +22,6 @@ def send_reset_email(to_email: str, recipient_name: str, reset_link: str):
     """Send password reset email using Gmail SMTP"""
     
     print(f"\n Sending reset email to: {to_email}")
-    print(f" Reset link: {reset_link}")
     
     if not GMAIL_APP_PASSWORD:
         print(" No App Password configured!")
@@ -66,5 +65,5 @@ def send_reset_email(to_email: str, recipient_name: str, reset_link: str):
         print(f" Email sent successfully to {to_email}")
         return True
     except Exception as e:
-        print(f" Error: {e}")
+        print(f" Gmail password reset email failed: {type(e).__name__}: {e}")
         return False
