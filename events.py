@@ -3546,7 +3546,7 @@ async def get_persistent_attendees(
                     "phone":         att.get("phone", ""),
                     "leader12":      leader_at_12,
                     "leader144":     event_leader if event_leader != leader_at_12 or event_leader != att.get("full_name", "")  else "",
-                    "checked_in":    att.get("is_checked_in", True),
+                    "checked_in":    att.get("is_checked_in", None) or att.get("is_present",True),
                     "decision":      att.get("decision", ""),
                     "check_in_date": att.get("check_in_date", ""),
                     "priceName":     att.get("priceName", ""),

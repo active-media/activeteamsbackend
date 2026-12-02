@@ -58,7 +58,7 @@ _STATUS_COMPLETED: tuple[str, ...] = ("completed", "done", "closed", "finished")
 _STATUS_COMPLETED_LIST = list(_STATUS_COMPLETED)
 
 # The three cell-type values we match against events.event_type_name
-_CELL_TYPE_VALUES = ["Cells", "cells", "CELLS"]
+_CELL_TYPE_VALUES = ["Cells", "cells", "CELLS","School Cell"]
 
 
 # ---------------------------------------------------------------------------
@@ -295,49 +295,25 @@ def _ministry_rows(
     return [result[name] for name in ministry_names]
 
 
-def _new_visitor_count(events: list[dict], sessions: list[dict], start: datetime, end: datetime) -> int | None:
-    event_by_id = {
-        str(event.get("event_id")): event
+def _new_visitor_count(events: list[dict], sessions: list[dict], start: datetime, end: datetime) -> int:
+    event_ids = {
+        str(event["event_id"])
         for event in events
         if event.get("event_id") is not None
     }
-    period_event_ids = {
-        str(session.get("event_id"))
-        for session in sessions
-        if str(session.get("event_id") or "") in event_by_id
-    }
-    for event_id, event in event_by_id.items():
+    count = 0
+    for session in sessions:
+        if str(session.get("event_id") or "") not in event_ids:
+            continue
+        if str(session.get("status") or "complete").lower() != "complete":
+            continue
         try:
-            event_date = date.fromisoformat(str(event.get("event_date") or "")[:10])
+            session_day = date.fromisoformat(str(session.get("session_date") or "")[:10])
         except ValueError:
             continue
-        if start.date() <= event_date <= end.date():
-            period_event_ids.add(event_id)
-    if not period_event_ids:
-        return 0
-
-    try:
-        rows = _execute_all_pages(
-            lambda: supabase.table("event_new_people").select(
-                "id, event_id, session_date, added_at, is_checked_in"
-            ).in_("event_id", sorted(period_event_ids))
-        )
-    except Exception:
-        logger.exception("Unable to calculate dashboard new-visitor hint")
-        return None
-
-    visitor_ids = set()
-    for row in rows:
-        if row.get("is_checked_in") is False:
-            continue
-        date_value = row.get("session_date") or row.get("added_at")
-        try:
-            visitor_date = date.fromisoformat(str(date_value or "")[:10])
-        except ValueError:
-            continue
-        if start.date() <= visitor_date <= end.date() and row.get("id") is not None:
-            visitor_ids.add(str(row["id"]))
-    return len(visitor_ids)
+        if start.date() <= session_day <= end.date():
+            count += int(session.get("new_people_total") or 0)
+    return count
 
 
 def _aggregate_reporting_dashboard(
@@ -553,7 +529,7 @@ def sb_get_reporting_dashboard(
         events = [event for event in events if str(event.get("campus_id")) == str(campus)]
     def sessions_query(from_date: date, to_date: date):
         return lambda: supabase.table("event_sessions").select(
-            "event_id, session_date, status, checked_in_count"
+            "event_id, session_date, status, checked_in_count, new_people_total"
         ).eq("status", "complete").gte(
             "session_date", from_date.isoformat()
         ).lte("session_date", to_date.isoformat())

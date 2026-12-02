@@ -6,20 +6,25 @@ report schedules whose next_run_at falls on today's date in Johannesburg,
 then generates and emails each report before recording the outcome.
 """
 
-import logging
+import asyncio
 import calendar as _calendar
 import csv
 import io
+import logging
 import os
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone, timedelta
 
 from zoneinfo import ZoneInfo
 
+from fastapi import APIRouter
+
 from supabase_helpers import report_schedules as report_schedules_helpers
 from supabase_helpers.supabase_connection import supabase_admin as supabase
-
 logger = logging.getLogger("report_schedule_runner")
+
+router = APIRouter()
 
 SAST = ZoneInfo("Africa/Johannesburg")
 UTC = ZoneInfo("UTC")
@@ -201,6 +206,22 @@ def _generate_report(schedule: dict) -> bytes:
     # Build org_filter
     org_filter = {"Organization": org} if org else None
 
+    if fmt == "pdf":
+        from reporting_core.pdf_export import build_report_pdf
+        from reporting_core.router import _report_envelope
+        from reporting_core.scope import ReportScope
+
+        scope = ReportScope(org_filter, False, "admin", "", None)
+        coroutine = _report_envelope(canonical, scope, resolved, None)
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            envelope = asyncio.run(coroutine)
+        else:
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                envelope = executor.submit(asyncio.run, coroutine).result()
+        return build_report_pdf(envelope)
+
     # Select generator based on canonical report type
     if canonical == "service_target":
         from supabase_helpers.service_targets import sb_get_service_target_report
@@ -348,12 +369,13 @@ def _schedule_run_date(schedule: dict):
         run_at = run_at.replace(tzinfo=timezone.utc)
     return run_at.astimezone(SAST).date(), run_at
 
-
+@router.get("/run_due_schedules")
 def run_due_schedules() -> dict:
     """Run active schedules due today in Johannesburg; intended for daily cron."""
     today = datetime.now(SAST).date()
     try:
         schedules = report_schedules_helpers.list_all_active_schedules()
+        print(f"Fetched {len(schedules)} active report schedules")
     except Exception:
         logger.exception("Failed to fetch active report schedules")
         raise
@@ -366,10 +388,11 @@ def run_due_schedules() -> dict:
         if scheduled is None:
             summary["skipped"] += 1
             continue
+        print("1")
         scheduled_date, scheduled_at = scheduled
-        if scheduled_date != today:
-            continue
-
+        # if scheduled_date != today:
+        #     continue
+        print("2")
         new_next = report_schedules_helpers.compute_next_run(schedule, scheduled_at)
         updated = (
             supabase.table("report_schedules")
@@ -384,23 +407,13 @@ def run_due_schedules() -> dict:
             summary["skipped"] += 1
             logger.info("Schedule %s was claimed elsewhere; skipping", schedule.get("id"))
             continue
-
+        print("4")
         summary["processed"] += 1
         status, error = "success", None
         try:
-            report_bytes = _generate_report(schedule)
-            from auth.email_utils import send_report_email
-            recipients = schedule.get("recipients", [])
-            if not recipients:
-                raise ValueError(f"Schedule {schedule['id']} has no recipients")
-            send_report_email(
-                to_email=recipients[0],
-                subject=f"Scheduled Report: {schedule['report_type']}",
-                body=f"Your {schedule['report_type']} report has been generated.",
-                attachment_bytes=report_bytes,
-                filename=f"{schedule['report_type']}.{schedule['format']}",
-                mimetype=f"application/{schedule['format']}",
-            )
+            from supabase_helpers.scheduled_report_delivery import deliver_scheduled_report
+
+            deliver_scheduled_report(schedule)
         except Exception as e:
             logger.exception("Failed to process report schedule %s", schedule.get("id"))
             status, error = "error", str(e)

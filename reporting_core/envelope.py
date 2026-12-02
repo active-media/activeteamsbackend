@@ -69,8 +69,12 @@ def dashboard_envelope(
     targets = [row.get("target") for row in task_rows if row.get("target") is not None]
     target_hint = f"Target {target_total:,.0f}" if target_total is not None else "Target unavailable"
     tasks_hint = f"Target {sum(targets):,.0f}" if targets else "Targets unavailable"
-    new_visitors = data.get("new_visitors")
-    attendance_hint = "Sum of check-ins across completed services"
+    new_visitors = _number(data.get("new_visitors"))
+    attendance_hint = (
+        f"{new_visitors:,.0f} new visitors"
+        if new_visitors is not None
+        else "Sum of check-ins across completed services"
+    )
     active_cell_sessions = data.get("active_cell_sessions")
     active_cells_hint = (
         f"{active_cell_sessions:,} completed sessions"

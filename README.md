@@ -31,7 +31,7 @@ source venv/bin/activate
 ### 3. Install Dependencies
 
 ```bash
-pip install fastapi uvicorn python-dotenv motor firebase-admin boto3
+pip install -r requirements.txt
 ```
 
 ### 4. Create `.env` File
@@ -54,6 +54,38 @@ firebaseServiceAccountKey.json
 ```
 
 > Add it to `.gitignore` for safety.
+
+### Scheduled report delivery
+
+Scheduled reports are uploaded to the public Supabase Storage bucket
+`scheduled_reports` and delivered as links through EmailJS. Anyone with a report
+URL can access that file. After the next report is successfully emailed, the
+backend attempts to delete the previous file; deletion failures are logged and
+do not fail delivery. Apply
+[`migrations/002_scheduled_reports.sql`](migrations/002_scheduled_reports.sql)
+in the Supabase SQL Editor to add `report_schedules.report_link` and create the
+bucket.
+
+Configure these variables in the backend `.env` file and in the deployment
+environment:
+
+```env
+EMAILJS_SERVICE_ID=your_emailjs_service_id
+EMAILJS_TEMPLATE_ID=your_emailjs_template_id
+EMAILJS_PUBLIC_KEY=your_emailjs_public_key
+# Optional, if required by your EmailJS account:
+EMAILJS_PRIVATE_KEY=your_emailjs_private_key
+```
+
+In EmailJS, create a template using
+[`email_templates/scheduled_report.html`](email_templates/scheduled_report.html).
+Set the template's **To Email** field to `{{to_email}}`; the backend supplies
+`to_email` and `report_link` as template parameters. Keep the link-expiry notice
+in the template so recipients know that the prior link is expected to stop
+working after the next report is sent. EmailJS requests are throttled to one per
+second per backend process; deployments with multiple workers or instances may
+need a shared rate limiter to enforce an account-wide limit. Gmail settings are
+still required only for password-reset emails.
 
 ---
 

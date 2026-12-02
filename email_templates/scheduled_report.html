@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Your scheduled report</title>
+  </head>
+  <body style="margin:0;padding:0;background-color:#f3f5f7;font-family:Arial,Helvetica,sans-serif;color:#263238;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;background-color:#f3f5f7;">
+      <tr>
+        <td align="center" style="padding:24px 12px;">
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:560px;border-collapse:collapse;background-color:#ffffff;border:1px solid #e2e7eb;">
+            <tr>
+              <td style="padding:28px 24px 12px;font-size:22px;font-weight:bold;color:#1f4e78;">
+                Your scheduled report is ready
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:8px 24px 20px;font-size:15px;line-height:1.5;">
+                Use the button below to view or download your report.
+              </td>
+            </tr>
+            <tr>
+              <td align="center" style="padding:0 24px 24px;">
+                <a href="{{report_link}}" style="display:inline-block;padding:13px 22px;background-color:#1f4e78;color:#ffffff;text-decoration:none;font-size:15px;font-weight:bold;border-radius:4px;">
+                  View scheduled report
+                </a>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:16px 24px;background-color:#fff8e6;border-top:1px solid #f0dfb0;font-size:13px;line-height:1.5;color:#604b17;">
+                This link will no longer be available once your next scheduled report is sent.
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:18px 24px;font-size:12px;line-height:1.5;color:#687780;">
+                If the button does not work, copy and paste this address into your browser:<br>
+                <a href="{{report_link}}" style="color:#1f4e78;word-break:break-all;">{{report_link}}</a>
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>
