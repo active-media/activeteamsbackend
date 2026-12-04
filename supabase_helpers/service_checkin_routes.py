@@ -238,10 +238,11 @@ async def get_service_checkin_real_time_data(
 
         # ── Fetch attendees ───────────────────────────────────────────────────
         new_people = 0
+        headcount = 0   # 0 = not set yet; the UI then shows 'Present' as the headcount
         if is_recurring and instance_date:
             session_resp = (
                 supabase.table("event_sessions")
-                .select("session_id")
+                .select("session_id, total_headcounts")
                 .eq("event_id", event_id)
                 .eq("session_date", instance_date)
                 .limit(1)
@@ -249,7 +250,7 @@ async def get_service_checkin_real_time_data(
             )
             if session_resp.data:
                 session_id = session_resp.data[0]["session_id"]
-                new_people  = session_resp.data[0].get("new_people_total", 0)
+                headcount  = session_resp.data[0].get("total_headcounts") or 0
                 att_resp = (
                     supabase.table("event_session_attendees")
                     .select("*")
@@ -273,6 +274,7 @@ async def get_service_checkin_real_time_data(
         if is_recurring and instance_date:
             np_query = np_query.eq("session_date", instance_date)
         np_resp = np_query.execute()
+        new_people = np_resp.data or []
 
         # ── Fetch consolidations ─────────────────────────────────────────────
         cons_query = (
@@ -296,6 +298,7 @@ async def get_service_checkin_real_time_data(
             "new_people_count": len(new_people),
             "consolidation_count": len(consolidations),
             "total_attendance": len(attendees),
+            "headcount": headcount,
             "refreshed_at": datetime.utcnow().isoformat(),
         }
 
@@ -304,6 +307,41 @@ async def get_service_checkin_real_time_data(
     except Exception as exc:
         logger.error(f"Error in real-time-data: {exc}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Error fetching real-time data: {exc}")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# PATCH /service-checkin/headcount
+# ─────────────────────────────────────────────────────────────────────────────
+
+@router.patch("/service-checkin/headcount")
+async def set_service_headcount(
+    event_id: str = Body(..., embed=True),
+    headcount: int = Body(..., embed=True, ge=0),
+    current_user: dict = Depends(get_current_user),
+):
+    """
+    Set today's service headcount (event_sessions.total_headcounts).
+
+    Only the registration team (admin / registrant) and super admins may edit it.
+    Sending 0 clears it, so the UI goes back to showing the 'Present' count.
+    """
+    role = (current_user.get("role") or "").strip().lower()
+    if not (current_user.get("is_supreme_admin") or role in ("admin", "registrant")):
+        raise HTTPException(status_code=403, detail="Only the registration team can edit the headcount")
+
+    event = await _get_event_or_404(event_id)
+    if not event.get("recurring_day"):
+        raise HTTPException(status_code=400, detail="Headcount is only supported for recurring services")
+
+    session = _get_or_create_session(event_id, _today_sast())
+    if (session.get("status") or "").lower() in ("complete", "closed"):
+        raise HTTPException(status_code=400, detail="This service is closed. Reopen it to change the headcount.")
+
+    supabase.table("event_sessions").update(
+        {"total_headcounts": headcount}
+    ).eq("session_id", session["session_id"]).execute()
+
+    return {"success": True, "event_id": event_id, "headcount": headcount}
 
 
 # ─────────────────────────────────────────────────────────────────────────────
