@@ -168,6 +168,51 @@ def test_scheduled_school_cell_xlsx_uses_exporter_signature(monkeypatch):
     )]
 
 
+@pytest.mark.parametrize(
+    ("report_type", "canonical"),
+    [
+        ("life_class_report", "life_class"),
+        ("school_of_leaders_report", "school_of_leaders"),
+        ("plan_40_report", "plan_40"),
+    ],
+)
+def test_scheduled_training_xlsx_uses_reporting_exporter(monkeypatch, report_type, canonical):
+    received = []
+
+    def build_training_xlsx(report, org_filter, start, end, visible_leader_ids=None):
+        received.append((report, org_filter, start, end, visible_leader_ids))
+        return b"xlsx-bytes"
+
+    monkeypatch.setattr(
+        "report_exports.training_exports.build_training_xlsx",
+        build_training_xlsx,
+    )
+    monkeypatch.setattr(
+        "reporting_core.periods.resolve_period",
+        lambda *_args: SimpleNamespace(
+            token="previousMonth",
+            start=datetime(2025, 2, 1).date(),
+            end=datetime(2025, 2, 28).date(),
+        ),
+    )
+
+    result = runner._generate_report({
+        "report_type": report_type,
+        "format": "xlsx",
+        "frequency": "monthly",
+        "Organization": "Example Org",
+    })
+
+    assert result == b"xlsx-bytes"
+    assert received == [(
+        canonical,
+        {"Organization": "Example Org"},
+        "2025-02-01",
+        "2025-02-28",
+        None,
+    )]
+
+
 @pytest.mark.parametrize("fmt", ["xlsx", "csv"])
 def test_scheduled_twelve_tasks_uses_resolved_period(monkeypatch, tmp_path, fmt):
     received = []
@@ -205,7 +250,7 @@ def test_scheduled_twelve_tasks_uses_resolved_period(monkeypatch, tmp_path, fmt)
         assert received[0] == (
             (
                 "previous7",
-                "Example Org",
+                {"Organization": "Example Org"},
                 None,
                 datetime(2025, 2, 1).date(),
                 datetime(2025, 2, 7).date(),
@@ -216,7 +261,7 @@ def test_scheduled_twelve_tasks_uses_resolved_period(monkeypatch, tmp_path, fmt)
     else:
         assert result.startswith(b"Name,This Week,Target")
         assert received[0] == (
-            ("previous7", "Example Org", None, None, None, None, True),
+            ("previous7", {"Organization": "Example Org"}, None, None, None, None, True),
             {},
         )
 
@@ -277,13 +322,15 @@ def test_run_due_schedules_records_delivery_failure_in_failed_total(monkeypatch)
 
     monkeypatch.setattr(runner, "supabase", FakeSupabase())
     recorded_runs = []
+    delivered_schedules = []
     monkeypatch.setattr(
         runner.report_schedules_helpers,
         "mark_schedule_run",
         lambda schedule_id, **kwargs: recorded_runs.append((schedule_id, kwargs)),
     )
 
-    def fail_delivery(_schedule):
+    def fail_delivery(delivery_schedule):
+        delivered_schedules.append(delivery_schedule)
         raise RuntimeError("EmailJS rejected the message")
 
     monkeypatch.setattr(
@@ -296,5 +343,6 @@ def test_run_due_schedules_records_delivery_failure_in_failed_total(monkeypatch)
     assert summary["processed"] == 1
     assert summary["succeeded"] == 0
     assert summary["failed"] == 1
+    assert delivered_schedules[0]["next_run_at"] == recorded_runs[0][1]["next_run_at"]
     assert recorded_runs[0][1]["status"] == "error"
     assert recorded_runs[0][1]["error"] == "EmailJS rejected the message"

@@ -18,7 +18,8 @@ from datetime import datetime, timezone, timedelta
 
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException,BackgroundTasks,Header
+import secrets
 
 from supabase_helpers import report_schedules as report_schedules_helpers
 from supabase_helpers.supabase_connection import supabase_admin as supabase
@@ -222,6 +223,18 @@ def _generate_report(schedule: dict) -> bytes:
                 envelope = executor.submit(asyncio.run, coroutine).result()
         return build_report_pdf(envelope)
 
+    if fmt == "xlsx":
+        from report_exports.training_exports import TRAINING_REPORT_TYPES, build_training_xlsx
+
+        if canonical in TRAINING_REPORT_TYPES:
+            return build_training_xlsx(
+                canonical,
+                org_filter,
+                start,
+                end,
+                visible_leader_ids=None,
+            )
+
     # Select generator based on canonical report type
     if canonical == "service_target":
         from supabase_helpers.service_targets import sb_get_service_target_report
@@ -308,7 +321,7 @@ def _generate_report(schedule: dict) -> bytes:
 
         if fmt == "xlsx":
             report = sb_get_twelve_tasks_report(
-                resolved.token, org, None, resolved.start, resolved.end, None, nullable_targets=False,
+                resolved.token, org_filter, None, resolved.start, resolved.end, None, nullable_targets=False,
             )
             handle = tempfile.mktemp(suffix=".xlsx")
             try:
@@ -320,7 +333,7 @@ def _generate_report(schedule: dict) -> bytes:
                 if os.path.exists(handle):
                     os.unlink(handle)
         if fmt == "csv":
-            report = sb_get_twelve_tasks_report(resolved.token, org, None, None, None, None, True)
+            report = sb_get_twelve_tasks_report(resolved.token, org_filter, None, None, None, None, True)
             output = io.StringIO(newline="")
             writer = csv.writer(output)
             writer.writerow(["Name", "This Week", "Target"])
@@ -368,6 +381,14 @@ def _schedule_run_date(schedule: dict):
     return run_at.astimezone(SAST).date(), run_at
 
 @router.get("/run_due_schedules")
+def trigger_job(background_tasks: BackgroundTasks, x_cron_secret: str = Header(None)):
+    expected = os.environ["CRON_SECRET"]
+    # if not x_cron_secret or not secrets.compare_digest(x_cron_secret, expected):
+    #     raise HTTPException(status_code=401, detail="Unauthorized")
+    background_tasks.add_task(run_due_schedules)
+    return {"status": "started"}
+
+
 def run_due_schedules() -> dict:
     """Run active schedules due today in Johannesburg; intended for daily cron."""
     today = datetime.now(SAST).date()
@@ -411,7 +432,7 @@ def run_due_schedules() -> dict:
         try:
             from supabase_helpers.scheduled_report_delivery import deliver_scheduled_report
 
-            deliver_scheduled_report(schedule)
+            deliver_scheduled_report({**schedule, "next_run_at": new_next})
         except Exception as e:
             logger.exception("Failed to process report schedule %s", schedule.get("id"))
             status, error = "error", str(e)

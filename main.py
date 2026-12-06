@@ -8606,7 +8606,10 @@ async def run_schedule_now(schedule_id: str, current_user: dict = Depends(requir
     try:
         from supabase_helpers.scheduled_report_delivery import deliver_scheduled_report
 
-        await asyncio.to_thread(deliver_scheduled_report, schedule)
+        await asyncio.to_thread(
+            deliver_scheduled_report,
+            {**schedule, "next_run_at": new_next_run},
+        )
         # Mark success
         from supabase_helpers.report_schedules import mark_schedule_run
         mark_schedule_run(schedule_id, status="success", next_run_at=new_next_run)

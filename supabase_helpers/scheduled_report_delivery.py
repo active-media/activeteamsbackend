@@ -5,6 +5,7 @@ import logging
 from pathlib import PurePosixPath
 from urllib.parse import unquote, urlparse
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from auth.email_utils import send_report_email
 from supabase_helpers.supabase_connection import SUPABASE_URL, supabase_admin
@@ -18,6 +19,32 @@ REPORT_CONTENT_TYPES = {
     "pdf": "application/pdf",
     "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 }
+SCHEDULE_TIMEZONE = ZoneInfo("Africa/Johannesburg")
+
+
+def _format_next_run(next_run_at: str) -> str:
+    if not isinstance(next_run_at, str) or not next_run_at:
+        raise ValueError("A valid next_run_at is required for scheduled report email")
+
+    try:
+        next_run = datetime.fromisoformat(next_run_at.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError(f"Invalid next_run_at for scheduled report email: {next_run_at!r}") from exc
+
+    if next_run.tzinfo is None:
+        next_run = next_run.replace(tzinfo=timezone.utc)
+    return next_run.astimezone(SCHEDULE_TIMEZONE).strftime("%A, %d %B %Y at %H:%M SAST")
+
+
+def _report_name(schedule: dict) -> str:
+    from reporting_core.router import CATALOG_BY_TYPE, LEGACY_SCHEDULE_TYPES
+
+    report_type = schedule.get("report_type", "")
+    canonical_type = LEGACY_SCHEDULE_TYPES.get(report_type, report_type)
+    catalog_item = CATALOG_BY_TYPE.get(canonical_type)
+    if catalog_item is None:
+        raise ValueError(f"Unsupported report_type: '{report_type}'")
+    return catalog_item.title
 
 
 def _report_path_from_public_url(report_link: str, schedule_id: str) -> str:
@@ -94,6 +121,8 @@ def deliver_scheduled_report(schedule: dict) -> str:
     if not recipients:
         raise ValueError(f"Schedule {schedule_id} has no recipients")
 
+    report_name = _report_name(schedule)
+    next_run = _format_next_run(schedule.get("next_run_at"))
     report_format = str(schedule.get("format") or "pdf").lower()
     content_type = REPORT_CONTENT_TYPES.get(report_format)
     if content_type is None:
@@ -128,7 +157,12 @@ def deliver_scheduled_report(schedule: dict) -> str:
     send_errors = []
     for recipient_index, recipient in enumerate(recipients, start=1):
         try:
-            result = send_report_email(to_email=recipient, report_link=public_url)
+            result = send_report_email(
+                to_email=recipient,
+                report_link=public_url,
+                report_name=report_name,
+                next_run=next_run,
+            )
             if result is False:
                 raise RuntimeError("EmailJS reported that the message was not sent")
             successful_sends += 1

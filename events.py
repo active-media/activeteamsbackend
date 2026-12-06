@@ -1112,7 +1112,7 @@ async def get_other_events(
         if not is_global:
             fetched_other_events = supabase.rpc("get_general_events",{"p_event_type_id": event_type_id}).execute().data
         else:
-            fetched_other_events = supabase.rpc("get_global_events").execute().data
+            fetched_other_events = supabase.rpc("get_global_events",{}).execute().data
 
         # print("fetched events",fetched_other_events)
         fetched_event_ids = [ 

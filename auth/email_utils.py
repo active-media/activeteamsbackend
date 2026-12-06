@@ -27,7 +27,12 @@ print(f" Reset-email Gmail User: {GMAIL_USER}")
 print(f" Reset-email Gmail App Password configured: {' YES' if GMAIL_APP_PASSWORD else ' NO'}")
 
 
-def send_report_email(to_email: str, report_link: str) -> bool:
+def send_report_email(
+    to_email: str,
+    report_link: str,
+    report_name: str = "Scheduled report",
+    next_run: str = "Not available",
+) -> bool:
     """Send a scheduled-report link through the configured EmailJS template."""
     required = {
         "EMAILJS_SERVICE_ID": (os.getenv("EMAILJS_SERVICE_ID") or "").strip(),
@@ -47,6 +52,8 @@ def send_report_email(to_email: str, report_link: str) -> bool:
         "template_params": {
             "to_email": to_email,
             "report_link": report_link,
+            "report_name": report_name,
+            "next_run": next_run,
         },
     }
     private_key = os.getenv("EMAILJS_PRIVATE_KEY")

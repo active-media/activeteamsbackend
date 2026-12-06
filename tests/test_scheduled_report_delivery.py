@@ -65,9 +65,16 @@ def _schedule():
         "id": "schedule-1",
         "report_type": "cells_graph",
         "format": "pdf",
+        "next_run_at": "2026-12-10T05:00:00+00:00",
         "recipients": ["one@example.test", "two@example.test"],
         "report_link": f"{delivery.SUPABASE_URL}{delivery.PUBLIC_OBJECT_PREFIX}schedule-1/previous.pdf",
     }
+
+
+def test_next_run_email_datetime_is_formatted_in_sast():
+    assert delivery._format_next_run("2026-12-10T05:00:00Z") == (
+        "Thursday, 10 December 2026 at 07:00 SAST"
+    )
 
 
 def _configure_delivery(monkeypatch, *, send_report, update_data=None):
@@ -107,7 +114,12 @@ def test_emailjs_sender_sends_link_parameters_and_raises_for_http_failure(monkey
     monkeypatch.setattr(email_utils.requests, "post", post)
 
     with pytest.raises(RuntimeError, match="HTTP 429"):
-        email_utils.send_report_email("person@example.test", "https://reports.test/file.pdf")
+        email_utils.send_report_email(
+            "person@example.test",
+            "https://reports.test/file.pdf",
+            "Cells Graph",
+            "Thursday, 10 December 2026 at 07:00 SAST",
+        )
 
     assert posts == [(
         email_utils.EMAILJS_SEND_URL,
@@ -119,6 +131,8 @@ def test_emailjs_sender_sends_link_parameters_and_raises_for_http_failure(monkey
                 "template_params": {
                     "to_email": "person@example.test",
                     "report_link": "https://reports.test/file.pdf",
+                    "report_name": "Cells Graph",
+                    "next_run": "Thursday, 10 December 2026 at 07:00 SAST",
                 },
                 "accessToken": "private-key",
             },
@@ -149,6 +163,8 @@ def test_delivery_sends_to_all_recipients_then_rotates_previous_report(monkeypat
     assert len(sent) == 2
     assert [item["to_email"] for item in sent] == ["one@example.test", "two@example.test"]
     assert all(item["report_link"] == link for item in sent)
+    assert all(item["report_name"] == "Cells Graph" for item in sent)
+    assert all(item["next_run"] == "Thursday, 10 December 2026 at 07:00 SAST" for item in sent)
     assert calls[0][0] == "upload"
     assert [call[0] for call in calls[1:3]] == ["email", "email"]
     assert calls[3] == ("remove", "schedule-1/previous.pdf")
