@@ -251,16 +251,43 @@ async def create_event(event: EventCreate, current_user: dict = Depends(get_curr
         if not current_person:
             raise HTTPException(400,"Person not found") 
 
-        leader1 = leader.get("Leader @1")
-        leader12 = leader.get("Leader @12")
-        leader144 = leader.get("Leader @144")
+        leader1 = leader.get("Leader @1") or ""
+        leader12 = leader.get("Leader @12") or ""
+        person_id = (
+            leader.get("person_id")
+            or leader.get("Person_id")
+            or leader.get("personId")
+        )
+        if event_data.get("eventTypeName") == "Cells" and not person_id:
+            raise HTTPException(
+                status_code=422,
+                detail="The selected cell leader has no person_id in People",
+            )
 
-        leader12Query = supabase.table("People").select("*").eq("_id", leader.get("LeaderPath[1]")).limit(1).execute().data
-        leader12 = ""
         leader12email = ""
-        if leader12Query:
-            leader12 = f"{leader12Query[0].get('Name')} {leader12Query[0].get('Surname')}"
-            leader12email = leader12Query[0].get("Email")
+        for index, path_field in enumerate(("LeaderPath[0]", "LeaderPath[1]")):
+            ancestor_id = leader.get(path_field)
+            if not ancestor_id:
+                continue
+            ancestor_rows = (
+                supabase.table("People")
+                .select("*")
+                .eq("_id", ancestor_id)
+                .limit(1)
+                .execute()
+                .data
+            )
+            if not ancestor_rows:
+                continue
+            ancestor = ancestor_rows[0]
+            ancestor_name = f"{ancestor.get('Name') or ''} {ancestor.get('Surname') or ''}".strip()
+            if ancestor_name:
+                if index == 0:
+                    leader1 = ancestor_name
+                else:
+                    leader12 = ancestor_name
+            if index == 1:
+                leader12email = ancestor.get("Email") or ""
 
         
         final_data = {
@@ -274,6 +301,7 @@ async def create_event(event: EventCreate, current_user: dict = Depends(get_curr
             "is_ticketed": event_data.get("isTicketed", False),
             "is_global": event_data.get("isGlobal", False),
             "is_active": event_data.get("is_active", True),
+            "running": True,
             "has_person_steps": event_data.get("hasPersonSteps", False),
             "status": event_data.get("status", "open"),
             "recurring_day": ",".join(event_data.get("recurring_day",[""])),
@@ -288,6 +316,8 @@ async def create_event(event: EventCreate, current_user: dict = Depends(get_curr
             "leader_at_12": leader12,
             "leader_at_12_email": leader12email,
         } 
+        if event_data.get("eventTypeName") == "Cells":
+            final_data["person_id"] = str(person_id)
         print("Final event creation data",final_data) 
 
         post_event = supabase.table("events").insert(final_data).execute()
@@ -475,6 +505,79 @@ def _fetch_all_event_sessions(start_date, end_date, event_ids, status=None):
         offset += page_size
 
 
+def _resolve_cell_leader_fields(person: dict, ancestors_by_id: dict) -> dict:
+    fields = (
+        ("leader1", "Leader @1", "LeaderPath[0]"),
+        ("leader12", "Leader @12", "LeaderPath[1]"),
+        ("leader144", "Leader @144", "LeaderPath[2]"),
+        ("leader1728", "Leader @1728", "LeaderPath[3]"),
+    )
+    resolved = {}
+    for output_key, person_field, path_field in fields:
+        name = str(person.get(person_field) or "").strip()
+        ancestor_id = person.get(path_field)
+        ancestor = ancestors_by_id.get(str(ancestor_id)) if ancestor_id else None
+        if ancestor:
+            resolved_name = f"{ancestor.get('Name') or ''} {ancestor.get('Surname') or ''}".strip()
+            if resolved_name:
+                name = resolved_name
+            if output_key == "leader12":
+                resolved["leader12email"] = ancestor.get("Email") or ""
+        resolved[output_key] = name
+    return resolved
+
+
+def _fetch_cell_leader_fields(cell_events: list) -> dict:
+    emails = sorted({
+        str(event.get("event_leader_email") or "").strip()
+        for event in cell_events
+        if str(event.get("event_leader_email") or "").strip()
+    })
+    if not emails:
+        return {}
+
+    people_rows = (
+        supabase.table("People")
+        .select("*")
+        .in_("Email", emails)
+        .execute()
+        .data
+        or []
+    )
+    people_by_email = {
+        str(person.get("Email") or "").strip().lower(): person
+        for person in people_rows
+        if person.get("Email")
+    }
+
+    ancestor_ids = {
+        str(person[path_field])
+        for person in people_rows
+        for path_field in ("LeaderPath[0]", "LeaderPath[1]", "LeaderPath[2]", "LeaderPath[3]")
+        if person.get(path_field)
+    }
+    ancestors_by_id = {}
+    if ancestor_ids:
+        ancestor_rows = (
+            supabase.table("People")
+            .select("*")
+            .in_("_id", sorted(ancestor_ids))
+            .execute()
+            .data
+            or []
+        )
+        ancestors_by_id = {
+            str(ancestor.get("_id")): ancestor
+            for ancestor in ancestor_rows
+            if ancestor.get("_id")
+        }
+
+    return {
+        email: _resolve_cell_leader_fields(person, ancestors_by_id)
+        for email, person in people_by_email.items()
+    }
+
+
 @router.get("/events/cells")
 async def get_cell_events(
     current_user: dict = Depends(get_current_user),
@@ -656,7 +759,12 @@ async def get_cell_events(
             
                     
         cells = []
+        leader_fields_by_email = _fetch_cell_leader_fields(cell_events)
         for i in cell_events: 
+            leader_fields = leader_fields_by_email.get(
+                str(i.get("event_leader_email") or "").strip().lower(),
+                {},
+            )
             cells.append({
                 "_id": f"{i.get('mongo_id')}_{i.get('session_date')}",
                 "session_id": i.get("session_id"),
@@ -666,9 +774,11 @@ async def get_cell_events(
                 "eventType": i.get("event_type_name"),
                 "eventLeaderName": i.get("event_leader"),
                 "eventLeaderEmail": i.get("event_leader_email"),
-                "leader1": i.get("leader_at_1", ""),  # Fallback to empty string if missing
-                "leader12": i.get("leader_at_12", ""),
-                "leader12email": i.get("leader_at_12_email", ""),
+                "leader1": leader_fields.get("leader1") or i.get("leader_at_1", ""),
+                "leader12": leader_fields.get("leader12") or i.get("leader_at_12", ""),
+                "leader144": leader_fields.get("leader144", ""),
+                "leader1728": leader_fields.get("leader1728", ""),
+                "leader12email": leader_fields.get("leader12email") or i.get("leader_at_12_email", ""),
                 "day": i.get("recurring_day"),
                 "date": i.get("session_date"),
                 "display_date": "-".join(reversed(i.get("session_date", "").split("-"))) if i.get("session_date") else "", # Converts YYYY-MM-DD to DD-MM-YYYY
