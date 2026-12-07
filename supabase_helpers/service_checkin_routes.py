@@ -315,12 +315,13 @@ async def get_service_checkin_real_time_data(
 
 @router.patch("/service-checkin/headcount")
 async def set_service_headcount(
-    event_id: str = Body(..., embed=True),
+    session_id: Optional[str] = Body(None, embed=True),
+    event_id: Optional[str] = Body(None, embed=True),
     headcount: int = Body(..., embed=True, ge=0),
     current_user: dict = Depends(get_current_user),
 ):
     """
-    Set today's service headcount (event_sessions.total_headcounts).
+    Set a service's headcount (event_sessions.total_headcounts).
 
     Only the registration team (admin / registrant) and super admins may edit it.
     Sending 0 clears it, so the UI goes back to showing the 'Present' count.
@@ -329,11 +330,23 @@ async def set_service_headcount(
     if not (current_user.get("is_supreme_admin") or role in ("admin", "registrant")):
         raise HTTPException(status_code=403, detail="Only the registration team can edit the headcount")
 
-    event = await _get_event_or_404(event_id)
-    if not event.get("recurring_day"):
-        raise HTTPException(status_code=400, detail="Headcount is only supported for recurring services")
+    if session_id:
+        resp = (
+            supabase.table("event_sessions")
+            .select("*")
+            .eq("session_id", session_id)
+            .limit(1)
+            .execute()
+        )
+        if not resp.data:
+            raise HTTPException(status_code=404, detail="Service session not found")
+        session = resp.data[0]
+    elif event_id:
+        await _get_event_or_404(event_id)
+        session = _get_or_create_session(event_id, _today_sast())
+    else:
+        raise HTTPException(status_code=400, detail="session_id or event_id is required")
 
-    session = _get_or_create_session(event_id, _today_sast())
     if (session.get("status") or "").lower() in ("complete", "closed"):
         raise HTTPException(status_code=400, detail="This service is closed. Reopen it to change the headcount.")
 
@@ -341,7 +354,12 @@ async def set_service_headcount(
         {"total_headcounts": headcount}
     ).eq("session_id", session["session_id"]).execute()
 
-    return {"success": True, "event_id": event_id, "headcount": headcount}
+    return {
+        "success": True,
+        "session_id": session["session_id"],
+        "event_id": session.get("event_id"),
+        "headcount": headcount,
+    }
 
 
 # ─────────────────────────────────────────────────────────────────────────────
