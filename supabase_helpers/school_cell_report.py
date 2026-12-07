@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from typing import Optional
 
 from supabase_helpers.supabase_connection import supabase
@@ -24,12 +24,19 @@ def sb_get_school_cell_report(
     """
     from supabase_helpers.excel_export import _get_weekly_cells_data
 
-    rows = _get_weekly_cells_data(org_filter, start_date, end_date, visible_leader_ids)
+    rows = _get_weekly_cells_data(
+        org_filter, start_date, end_date, visible_leader_ids, school_cell=True
+    )
 
     # Build weekly data summary
     weekly_data: dict[str, dict] = {}
     for row in rows:
-        wk = row.get("week_identifier", "")
+        session_date = row.get("session_date")
+        try:
+            session_day = date.fromisoformat(str(session_date)[:10])
+            wk = (session_day - timedelta(days=session_day.weekday())).isoformat()
+        except (TypeError, ValueError):
+            wk = row.get("week_identifier", "")
         if not wk:
             continue
         if wk not in weekly_data:
@@ -62,7 +69,7 @@ def sb_get_school_cell_report(
     ]
 
     return {
-        "weeklyData": list(weekly_data.values()),
+        "weeklyData": [weekly_data[week] for week in sorted(weekly_data)],
         "leaders": leader_list,
     }
 
@@ -81,25 +88,15 @@ def build_school_cell_excel(
     """
     from supabase_helpers.excel_export import _get_weekly_cells_data
 
-    rows = _get_weekly_cells_data(org_filter, start_date, end_date, visible_leader_ids)
-    week_cols = _build_week_columns(rows)
-
-    # Build data structures for the Excel workbook
-    overall_weekly = _build_overall_weekly(rows)
-    leaders = _build_leader_matrix(rows)
-
-    # Note: This is a minimal implementation that reuses the existing
-    # cells Excel export infrastructure. A full implementation would
-    # add a dedicated School Cells sheet format.
-    #
-    # The key difference from regular cells export is that rows already
-    # contain the is_school_cell field from the enhanced select query.
-
-    # For now, return the standard cells Excel since the is_school_cell
-    # column is additive and doesn't change the existing format
     from supabase_helpers.excel_export import build_cells_excel
 
-    return build_cells_excel(org_filter, start_date, end_date, visible_leader_ids)
+    return build_cells_excel(
+        org_filter,
+        start_date,
+        end_date,
+        visible_leader_ids,
+        school_cell=True,
+    )
 
 
 def _build_week_columns(rows: list[dict]) -> list[dict]:
