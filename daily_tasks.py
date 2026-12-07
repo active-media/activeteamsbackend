@@ -1,6 +1,6 @@
 import logging
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional, List
 
 import pytz
@@ -374,48 +374,61 @@ async def get_my_special_tasks(
                 '"taskType".ilike.consolidation,'
                 '"taskType".ilike.service follow up,'
                 '"taskType".ilike.cell consolidation,'
+                '"taskType".ilike.New Person,'
                 'consolidation_source.eq.cell_consolidation,'
                 'consolidation_source.eq.service_consolidation'
             )
-            .neq("consolidation_source", "manual")
             .neq("source_display", "Manual")
-            .order("followup_date", desc=True)
+            .order("created_at", desc=True)
         )
 
-        # Optional date range filters
-        if start_date:
-            query = query.gte("followup_date", start_date)
-        if end_date:
-            query = query.lte("followup_date", f"{end_date}T23:59:59.999999")
-
         # Optional task type / status filters (case-insensitive contains)
-        if task_type:
-            query = query.ilike("taskType", f"%{task_type}%")
+        # if task_type:
+        #     query = query.ilike("taskType", f"%{task_type}%")
         stage_filter = (task_stage or status or "").strip().lower()
         if stage_filter and stage_filter != "overdue":
             query = query.ilike("status", f"%{stage_filter}%")
 
         rows = (query.limit(5000).execute().data) or []
+        print("ROWS =====>>>>>>.", rows)
+
+        now_utc = datetime.now(timezone.utc)
+
+        def is_overdue(row: dict) -> bool:
+            stage = (row.get("status") or "").strip().lower()
+            if stage in ("completed", "done", "closed", "finished", "cancelled", "deleted"):
+                return False
+            due_raw = row.get("followup_date")
+            if not due_raw:
+                return False
+            try:
+                due = datetime.fromisoformat(str(due_raw).replace("Z", "+00:00"))
+            except ValueError:
+                return False
+            if due.tzinfo is None:
+                due = due.replace(tzinfo=timezone.utc)
+            return due < now_utc
 
         if stage_filter == "overdue":
-            now_utc = datetime.now(timezone.utc)
+            rows = [row for row in rows if is_overdue(row)]
+        elif start_date or end_date:
+            period_start = date.fromisoformat(start_date) if start_date else None
+            period_end = date.fromisoformat(end_date) if end_date else None
 
-            def overdue(row: dict) -> bool:
-                stage = (row.get("status") or "").strip().lower()
-                if stage in ("completed", "done", "closed", "finished", "cancelled", "deleted"):
+            def created_within_period(row: dict) -> bool:
+                created_day = _sast_date(row.get("created_at"))
+                if created_day is None:
                     return False
-                due_raw = row.get("followup_date")
-                if not due_raw:
-                    return False
-                try:
-                    due = datetime.fromisoformat(str(due_raw).replace("Z", "+00:00"))
-                except ValueError:
-                    return False
-                if due.tzinfo is None:
-                    due = due.replace(tzinfo=timezone.utc)
-                return due < now_utc
+                return (
+                    (period_start is None or created_day >= period_start)
+                    and (period_end is None or created_day <= period_end)
+                )
 
-            rows = [row for row in rows if overdue(row)]
+            rows = [
+                row
+                for row in rows
+                if created_within_period(row) or is_overdue(row)
+            ]
 
         tasks = [_format_task_row(row) for row in rows]
         total = len(tasks)

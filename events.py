@@ -3470,7 +3470,7 @@ async def create_consolidation(
             "contacted_person_phone":consolidation.person_phone,
             "created_at": datetime.now().isoformat(),
             "created_by": current_user.get("email"),
-            "is_consolidation_task":"true",
+            "is_consolidation_task":True,
             "Organization": current_user.get("Organization"),
             "org_id": current_user.get("org_id"),
         }
