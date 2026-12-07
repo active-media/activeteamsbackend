@@ -3397,12 +3397,32 @@ async def create_consolidation(
                 notes = "Gave life during service"
                 source_display = "Service"
                 description = "Consolidation task gave life during service"
-        if consolidation.task_type in ("service follow up", "new_person", "New person"):
+        task_type = (consolidation.task_type or "").strip().lower().replace(" ", "_")
+        is_new_person_task = task_type in {"service_follow_up", "new_person"}
+        if is_new_person_task:
             description = "New person consolidation task"
             notes = "New person added during consolidation"
 
+        event_id = consolidation.event_id or session.get("event_id")
+        if is_new_person_task:
+            new_person_payload = {
+                "event_id": event_id,
+                "mongo_id": str(person.get("_id") or consolidation.person_id),
+                "name": consolidation.person_name or person.get("Name", ""),
+                "surname": consolidation.person_surname or person.get("Surname", ""),
+                "email": consolidation.person_email or person.get("Email", ""),
+                "phone": consolidation.person_phone or person.get("Number", ""),
+                "gender": person.get("Gender") or "",
+                "invited_by": person.get("InvitedBy") or "",
+                "notes": consolidation.notes or notes,
+                "is_checked_in": bool(consolidation.is_check_in),
+                "needs_db_entry": False,
+                "person_id": person.get("person_id"),
+            }
+            supabase.table("event_new_people").insert(new_person_payload).execute()
+
         event_consolidation = {
-        "event_id": consolidation.event_id or  session.get("event_id"),
+        "event_id": event_id,
         "person_name": consolidation.person_name,
         "person_surname": consolidation.person_surname,
         "person_email": consolidation.person_email ,

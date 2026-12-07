@@ -19,7 +19,8 @@ router = APIRouter()
 PEOPLE_CACHE_COLUMNS = (
     '_id, person_id, Name, Surname, Email, Number, Gender, Birthday, Address, '
     'InvitedBy, Stage, org_id, Organization, UpdatedAt, '
-    '"Leader @1", "Leader @12", "Leader @144", "Leader @1728"'
+    '"Leader @1", "Leader @12", "Leader @144", "Leader @1728", '
+    '"LeaderPath[0]", "LeaderPath[1]", "LeaderPath[2]"'
 )
 
 def utcnow_iso() -> str:
