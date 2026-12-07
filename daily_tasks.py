@@ -398,7 +398,7 @@ async def get_my_special_tasks(
             stage = (row.get("status") or "").strip().lower()
             if stage in ("completed", "done", "closed", "finished", "cancelled", "deleted"):
                 return False
-            due_raw = row.get("followup_date")
+            due_raw = row.get("followup_date") or row.get("created_at")
             if not due_raw:
                 return False
             try:
