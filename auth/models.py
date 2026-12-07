@@ -306,6 +306,7 @@ class TaskModel(BaseModel):
     type: str
     assignedfor: Optional[str] = None
     assigned_to_email: Optional[str] = None
+    assigned_to_user_id: Optional[str] = None
     created_by_email: Optional[str] = None
     created_by_name: Optional[str] = None
 

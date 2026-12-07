@@ -259,7 +259,7 @@ async def create_task(
             cp = {}
 
         followup_iso = _parse_followup_date(d.get("followup_date"))
-        status       = d.get("status", "Open")
+        status = str(d.get("status") or "Open").strip().lower()
 
         # Reject past due dates and "completed" on future-dated tasks
         _validate_task_schedule(followup_iso, status, is_update=False)
@@ -272,6 +272,7 @@ async def create_task(
             "description":           d.get("description", ""),
             "followup_date":         followup_iso,
             "status":                status,
+            "completedAt":           datetime.now(timezone.utc).isoformat() if _is_completed_status(status) else None,
             "assignedfor":           assignedfor,
             "assigned_to_email":     assigned_to_email,
             "assigned_to_user_id":   d.get("assigned_to_user_id", ""),
@@ -841,6 +842,9 @@ async def update_task(
 
         if "assigned_to_email" in updated_task:
             payload["assigned_to_email"] = updated_task["assigned_to_email"].lower()
+
+        if "assigned_to_user_id" in updated_task:
+            payload["assigned_to_user_id"] = updated_task["assigned_to_user_id"]
 
         # Allow updating flattened contacted_person fields
         if "contacted_person" in updated_task:
