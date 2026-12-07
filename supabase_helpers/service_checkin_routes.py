@@ -322,9 +322,7 @@ async def set_service_headcount(
 ):
     """
     Set a service's headcount (event_sessions.total_headcounts).
-
     Only the registration team (admin / registrant) and super admins may edit it.
-    Sending 0 clears it, so the UI goes back to showing the 'Present' count.
     """
     role = (current_user.get("role") or "").strip().lower()
     if not (current_user.get("is_supreme_admin") or role in ("admin", "registrant")):
