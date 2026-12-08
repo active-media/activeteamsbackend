@@ -90,7 +90,10 @@ from supabase_helpers.supabase_stats import (
     sb_get_stats_cells,
     sb_get_stats_calendar_events,
 )
-from Reports.twelve_tasks import sb_get_twelve_tasks_report
+from Reports.twelve_tasks import (
+    sb_get_twelve_tasks_actuals_for_week,
+    sb_get_twelve_tasks_report,
+)
 from Reports.reports_routes import router as reports_router
 from reporting_core.router import router as reporting_router
 from reporting_core.router import CATALOG_BY_TYPE, LEGACY_SCHEDULE_TYPES
@@ -14295,11 +14298,20 @@ async def get_twelve_tasks_targets(
         query = query.eq('person_id', person_id)
     result = query.execute()
     targets = result.data or []
+    actuals = {}
+    if week and targets:
+        target_person_ids = [str(row.get('person_id')) for row in targets if row.get('person_id')]
+        actuals = sb_get_twelve_tasks_actuals_for_week(
+            week,
+            org_filter=org_filter,
+            person_ids=target_person_ids,
+        )
     transformed = []
     for row in targets:
         transformed.append({
             'person_id': row.get('person_id'),
             'target': row.get('target'),
+            'actual': actuals.get(str(row.get('person_id') or ''), 0),
             'week_identifier': row.get('week_identifier'),
             'organization': row.get('organization'),
             'is_default': row.get('is_default', False),
