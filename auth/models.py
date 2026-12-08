@@ -353,7 +353,8 @@ class UserListResponse(BaseModel):
     leader144: Optional[str] = None
     leader1728: Optional[str] = None
     stage: Optional[str] = None
-    Organization: Optional[str] = None  
+    Organization: Optional[str] = None
+    organization: Optional[str] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None  
 class UserList(BaseModel):

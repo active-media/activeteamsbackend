@@ -1467,7 +1467,7 @@ async def signup(user: UserCreate):
         org_name = (user.organization or "").strip()
         if not org_name:
             raise HTTPException(status_code=400, detail="Organization is required for signup")
-        existing = supabase.table("Users").select("_id").eq("email", email).limit(1).execute()
+        existing = supabase.table("Users").select("_id").ilike("email", email).limit(1).execute()
         if len(existing.data):
             raise HTTPException(status_code=400, detail="Email already registered")
 
@@ -1567,6 +1567,11 @@ async def signup(user: UserCreate):
 
         supabase_uuid = auth_result.user.id
 
+        signup_roles = {"admin", "leader", "leaderAt12", "user", "registrant"}
+        signup_role = (user.role or "user").strip()
+        if signup_role not in signup_roles:
+            signup_role = "user"
+
         user_doc = {
             "_id": str(ObjectId()),
             "name": user.name,
@@ -1577,7 +1582,7 @@ async def signup(user: UserCreate):
             "invited_by": user.invited_by_id or user.invited_by or None,
             "phone_number": user.phone_number or None,
             "gender": user.gender or None,
-            "role": user.role or "member",
+            "role": signup_role,
             "stage": "Win",
             "Organization": org_name or None,
             "org_id": org_id,
@@ -9107,7 +9112,7 @@ async def update_staff_intern(
     update_data: dict = Body(...),
     current_user: dict = Depends(get_current_user)
 ):
-    """Update a person's Staff/Intern classification and service figures."""
+    """Update a person's Staff/Intern classification and service figures (Supabase)."""
     try:
         role_text = (current_user.get("role") or "").lower().strip()
         email_text = (current_user.get("email") or "").lower().strip()
@@ -9126,9 +9131,6 @@ async def update_staff_intern(
         )
         if not allowed:
             raise HTTPException(status_code=403, detail="Not authorized to update staff/intern data")
-
-        if not ObjectId.is_valid(person_id):
-            raise HTTPException(status_code=400, detail="Invalid person ID")
 
         set_fields: dict = {}
         if "staffStatus" in update_data:
@@ -9150,16 +9152,18 @@ async def update_staff_intern(
 
         set_fields["UpdatedAt"] = datetime.utcnow().isoformat()
 
-        result = await people_collection.update_one(
-            {"_id": ObjectId(person_id)},
-            {"$set": set_fields}
+        res = (
+            supabase_admin.table("People")
+            .update(set_fields)
+            .eq("_id", str(person_id).strip())
+            .execute()
         )
-        if result.matched_count == 0:
+        if not (res.data or []):
             raise HTTPException(status_code=404, detail="Person not found")
 
         if people_cache.get("data"):
             for i, person in enumerate(people_cache["data"]):
-                if str(person.get("_id")) == person_id:
+                if str(person.get("_id")) == str(person_id):
                     for field, new_value in set_fields.items():
                         people_cache["data"][i][field] = new_value
                     break

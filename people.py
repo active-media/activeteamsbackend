@@ -1,4 +1,6 @@
+import re
 import uuid
+from functools import lru_cache
 from datetime import datetime, timezone, timedelta
 from typing import Dict, List, Any, Optional, Tuple
 from fastapi import APIRouter, HTTPException, Query, Path, Body, Depends, BackgroundTasks
@@ -115,6 +117,131 @@ def map_person(person: dict) -> dict:
         "sundayActual": person.get("sundayActual") or 0,
     }
 
+
+LEADER_RESOLVER_COLUMNS = '_id, Name, Surname, "Leader @1", "LeaderPath[0]"'
+
+
+def _normalized_name(value) -> str:
+    return " ".join(str(value or "").replace(",", " ").strip().casefold().split())
+
+
+def _person_full_name(row: dict) -> str:
+    return f"{row.get('Name', '')} {row.get('Surname', '')}".strip()
+
+
+def _mongo_id(value) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    match = re.search(r'"\$oid"\s*:\s*"([^"]+)"', text)
+    return match.group(1) if match else text
+
+
+def _fetch_people_by_name(name: str) -> list:
+    text = str(name or "").strip().replace("*", "")
+    if not text:
+        return []
+    try:
+        query = supabase_admin.table(PEOPLE_TABLE).select(LEADER_RESOLVER_COLUMNS)
+        if "," in text:
+            parts = [part.strip() for part in text.split(",") if part.strip()]
+            if len(parts) == 2:
+                query = query.ilike("Surname", f"*{parts[0]}*").ilike("Name", f"*{parts[1]}*")
+            else:
+                query = query.ilike("Name", f"*{text}*")
+        else:
+            parts = text.split()
+            if len(parts) >= 2:
+                query = query.ilike("Name", f"*{parts[0]}*").ilike("Surname", f"*{parts[-1]}*")
+            else:
+                query = query.ilike("Name", f"*{text}*")
+        return query.limit(20).execute().data or []
+    except Exception as e:
+        print(f"Error resolving leader by name '{name}': {e}")
+        return []
+
+
+def _leader_id_from_person(row: dict) -> str:
+    return _mongo_id(row.get("LeaderPath[0]"))
+
+
+def _leader_name_from_person(row: dict) -> str:
+    leader = str(row.get("Leader @1") or row.get("leader1") or "").strip()
+    if leader:
+        return leader
+    path_id = _leader_id_from_person(row)
+    if not path_id:
+        return ""
+    try:
+        res = (
+            supabase_admin.table(PEOPLE_TABLE)
+            .select("_id, Name, Surname")
+            .eq("_id", path_id)
+            .limit(1)
+            .execute()
+        )
+        leader_row = (res.data or [None])[0]
+        return _person_full_name(leader_row) if leader_row else ""
+    except Exception as e:
+        print(f"Error resolving top leader id '{path_id}': {e}")
+        return ""
+
+
+def _row_is_top_level(row: dict, name: str) -> bool:
+    target = _normalized_name(name)
+    if not target or _normalized_name(_person_full_name(row)) != target:
+        return False
+    self_in_name = _normalized_name(row.get("Leader @1")) == target
+    self_in_path = _leader_id_from_person(row) == _mongo_id(row.get("_id"))
+    return self_in_name or self_in_path
+
+
+def _leader_id_is_top_level(path_id: str, name: str) -> Optional[bool]:
+    if not path_id:
+        return None
+    try:
+        res = (
+            supabase_admin.table(PEOPLE_TABLE)
+            .select(LEADER_RESOLVER_COLUMNS)
+            .eq("_id", path_id)
+            .limit(1)
+            .execute()
+        )
+        leader_row = (res.data or [None])[0]
+        return _row_is_top_level(leader_row, name) if leader_row else None
+    except Exception as e:
+        print(f"Error checking top leader id '{path_id}': {e}")
+        return None
+
+
+def _is_top_level_leader(name: str, path_id: str = "") -> bool:
+    target = _normalized_name(name)
+    if not target:
+        return False
+    by_id = _leader_id_is_top_level(path_id, name)
+    if by_id is not None:
+        return by_id
+    return any(_row_is_top_level(row, name) for row in _fetch_people_by_name(name))
+
+
+@lru_cache(maxsize=512)
+def resolve_leader_at_1_from_leader_at_12(leader_at_12: str) -> str:
+    """Resolve Leader @1 from the stored Leader @12 without using gender."""
+    name = str(leader_at_12 or "").strip()
+    if not name:
+        return ""
+    fallback = ""
+    for row in _fetch_people_by_name(name):
+        leader_at_1 = _leader_name_from_person(row)
+        if not leader_at_1:
+            continue
+        if not fallback:
+            fallback = leader_at_1
+        if _is_top_level_leader(leader_at_1, _leader_id_from_person(row)):
+            return leader_at_1
+    return fallback
+
+
 @router.get("/people")
 async def get_people(
     page: int = Query(1, ge=1),
@@ -130,7 +257,7 @@ async def get_people(
 ):
     """Get people with optional filtering and pagination"""
     try:
-        query = supabase.table(PEOPLE_TABLE).select("*, person_id", count="exact")
+        query = supabase_admin.table(PEOPLE_TABLE).select("*, person_id", count="exact")
         query = _apply_people_org_filter(query, current_user)
 
         if name:
@@ -214,7 +341,7 @@ async def search_people_fast(
 
         response = (
             _apply_people_org_filter(
-                supabase.table(PEOPLE_TABLE).select(
+                supabase_admin.table(PEOPLE_TABLE).select(
                     "_id, person_id, Name, Surname, Email, Number, \"Leader @1\", \"Leader @12\", \"Leader @144\", \"Leader @1728\""
                 ),
                 current_user,
@@ -285,6 +412,19 @@ async def get_all_people_minimal(current_user: dict = Depends(get_current_user))
         print(f"Error fetching minimal people: {e}")
         return {"people": []}
 
+
+@router.get("/people/leader-at-1")
+async def get_leader_at_1(
+    leader12: str = Query(..., min_length=2),
+    current_user: dict = Depends(get_current_user),
+):
+    """Resolve Leader @1 from a Leader @12 name using stored People relationships."""
+    return {
+        "leader12": leader12,
+        "leader_at_1": resolve_leader_at_1_from_leader_at_12(leader12),
+    }
+
+
 @router.get("/people/leaders-only")
 async def get_leaders_only(current_user: dict = Depends(get_current_user)):
     """
@@ -294,7 +434,7 @@ async def get_leaders_only(current_user: dict = Depends(get_current_user)):
     try:
         response = (
             _apply_people_org_filter(
-                supabase.table(PEOPLE_TABLE).select(
+                supabase_admin.table(PEOPLE_TABLE).select(
                     "_id, person_id, Name, Surname, Email, Number, \"Leader @1\", \"Leader @12\", \"Leader @144\", \"Leader @1728\""
                 ),
                 current_user,
@@ -345,7 +485,7 @@ async def get_people_paginated(
     thousands of rows) and supports server-side name search.
     """
     try:
-        query = supabase.table(PEOPLE_TABLE).select(
+        query = supabase_admin.table(PEOPLE_TABLE).select(
             '_id, person_id, Name, Surname, Email, Number, InvitedBy, Stage, person_id,'
             '"Leader @1", "Leader @12", "Leader @144", "Leader @1728"',
             count="exact",
@@ -399,7 +539,7 @@ async def get_person_by_id(person_id: str = Path(...)):
     """Get a single person by ID"""
     try:
         response = (
-            supabase.table(PEOPLE_TABLE)
+            supabase_admin.table(PEOPLE_TABLE)
             .select("*")
             .eq("_id", person_id)
             .execute()
@@ -430,7 +570,7 @@ async def create_person(
         # Check if email already exists
         if email:
             existing = (
-                supabase.table(PEOPLE_TABLE)
+                supabase_admin.table(PEOPLE_TABLE)
                 .select("_id")
                 .eq("Email", email)
                 .execute()
@@ -476,7 +616,7 @@ async def create_person(
         }
 
         # Insert into Supabase
-        insert_response = supabase.table(PEOPLE_TABLE).insert(person_doc).execute()
+        insert_response = supabase_admin.table(PEOPLE_TABLE).insert(person_doc).execute()
         if not insert_response.data:
             raise HTTPException(status_code=500, detail="Failed to create person")
 
@@ -503,7 +643,7 @@ async def update_person(person_id: str = Path(...), update_data: dict = Body(...
         normalized_data = normalize_person_data(update_data)
 
         update_response = (
-            supabase.table(PEOPLE_TABLE)
+            supabase_admin.table(PEOPLE_TABLE)
             .update(normalized_data)
             .eq("_id", person_id)
             .execute()
@@ -525,7 +665,7 @@ async def delete_person(person_id: str = Path(...)):
     """Delete a person"""
     try:
         delete_response = (
-            supabase.table(PEOPLE_TABLE)
+            supabase_admin.table(PEOPLE_TABLE)
             .delete()
             .eq("_id", person_id)
             .execute()
@@ -887,7 +1027,7 @@ def get_person_leader_fields(person_id: Any) -> Optional[Dict[str, Any]]:
     try:
         # Match by _id
         res = (
-            supabase.table(PEOPLE_TABLE)
+            supabase_admin.table(PEOPLE_TABLE)
             .select("*")
             .eq("_id", pid_str)
             .limit(1)
@@ -898,7 +1038,7 @@ def get_person_leader_fields(person_id: Any) -> Optional[Dict[str, Any]]:
         # Fallback to match by person_id
         if not row:
             res = (
-                supabase.table(PEOPLE_TABLE)
+                supabase_admin.table(PEOPLE_TABLE)
                 .select("*")
                 .eq("person_id", pid_str)
                 .limit(1)

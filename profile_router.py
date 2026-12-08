@@ -31,7 +31,7 @@ from supabase_helpers.supabase_connection import (
     supabase as _supabase,
     supabase_admin as _supabase_admin,
 )
-from people import get_person_leader_fields, get_person_leaders
+from people import get_person_leader_fields, get_person_leaders, resolve_leader_at_1_from_leader_at_12
 
 router = APIRouter(tags=["profile"])
 
@@ -201,21 +201,18 @@ async def get_profile(
     user = rows[0]
 
     # ── Resolve leader IDs → names ─────────────────────────────────────────
-    leaders = get_person_leader_fields(user.get("person_id")) or {}
+    leaders = get_person_leader_fields(user.get("person_id") or current_user.get("person_id")) or {}
+    print("LEADERS =====", leaders)
 
-    leader_at_1 = _resolve_root_leader_name(
-        user.get("person_id"),
-        leaders.get("Leader @1"),
-    )
-    leader_at_12 = leaders.get("Leader @12")
-    leader_at_144 = leaders.get("Leader @144")
+    leader_at_12 = leaders.get("Leader @12", "")
+    leader_at_1 = resolve_leader_at_1_from_leader_at_12(leader_at_12) or leaders.get("Leader @1", "")
+    leader_at_144 = leaders.get("Leader @144", "")
     # ── Also try to enrich invited_by from People table ───────────────────
     invited_by = user.get("invited_by", "")
-    if not invited_by and leader_at_1:
-        if isinstance(leader_at_1, dict):
-            invited_by = f"{leader_at_1.get('name', '')} {leader_at_1.get('surname', '')}".strip()
-        else:
-            invited_by = str(leader_at_1).strip()
+    if not invited_by and isinstance(leader_at_1, dict):
+        invited_by = f"{leader_at_1.get('name', '')} {leader_at_1.get('surname', '')}".strip()
+    elif not invited_by and isinstance(leader_at_1, str):
+        invited_by = leader_at_1
 
     base = _format_user(user)
     base["invited_by"] = invited_by
@@ -478,37 +475,107 @@ async def change_password(
 
 @router.get("/users")
 async def get_users_for_dropdown(
+    query: Optional[str] = Query(None, min_length=2),
     organization: Optional[str] = Query(None),
+    limit: int = Query(200, ge=1, le=1000),
 ):
     """
-    Return a lightweight list of users for the 'Invited By' signup dropdown.
-    No auth required — returns names + emails only.
+    Return a lightweight Supabase Users list for the 'Invited By' dropdown.
+    No auth required — returns names, emails and stored leader references.
     """
     try:
-        query = (
+        users_query = (
             _supabase_admin.table("Users")
-            .select("_id, name, surname, email")
-            .limit(200)
+            .select(
+                "_id, person_id, name, surname, email, phone_number, role, "
+                "invited_by, leader12, leader144, leader1728, Organization, org_id"
+            )
         )
         if organization:
-            query = query.eq("Organization", organization)
+            users_query = users_query.eq("Organization", organization)
 
-        res = query.execute()
+        term = (query or "").strip().replace(",", "")
+        if term:
+            conditions = [
+                f"name.ilike.*{term}*",
+                f"surname.ilike.*{term}*",
+                f"email.ilike.*{term}*",
+            ]
+            tokens = term.split()
+            if len(tokens) > 1:
+                conditions.extend([
+                    f"name.ilike.*{tokens[0]}*",
+                    f"surname.ilike.*{tokens[-1]}*",
+                ])
+            users_query = users_query.or_(",".join(conditions))
+
+        res = users_query.limit(limit).execute()
         users = res.data or []
 
-        formatted = [
-            {
-                "_id":     u["_id"],
-                "name":    u.get("name", ""),
-                "surname": u.get("surname", ""),
-                "email":   u.get("email", ""),
-                "label":   f"{u.get('name', '')} {u.get('surname', '')}".strip(),
-            }
-            for u in users
-            if f"{u.get('name', '')} {u.get('surname', '')}".strip()
-        ]
+        leader_ids = set()
+        for user in users:
+            for key in ("leader12", "leader144", "leader1728"):
+                value = (user.get(key) or "").strip()
+                if value and " " not in value:
+                    leader_ids.add(value)
 
-        return {"users": formatted, "total": len(formatted)}
+        leader_names = {}
+        if leader_ids:
+            leaders = (
+                _supabase_admin.table("Users")
+                .select("_id, name, surname")
+                .in_("_id", list(leader_ids))
+                .execute()
+            )
+            leader_names.update({
+                row["_id"]: f"{row.get('name', '')} {row.get('surname', '')}".strip()
+                for row in leaders.data or []
+                if row.get("_id")
+            })
+
+            people = (
+                _supabase_admin.table("People")
+                .select("_id, Name, Surname")
+                .in_("_id", list(leader_ids))
+                .execute()
+            )
+            leader_names.update({
+                row["_id"]: f"{row.get('Name', '')} {row.get('Surname', '')}".strip()
+                for row in people.data or []
+                if row.get("_id")
+            })
+
+        def leader_name(value):
+            value = (value or "").strip()
+            if not value:
+                return ""
+            return leader_names.get(value, value if " " in value else "")
+
+        formatted = []
+        for user in users:
+            name = user.get("name", "") or ""
+            surname = user.get("surname", "") or ""
+            label = f"{name} {surname}".strip()
+            if not label:
+                continue
+            leader_at_12 = leader_name(user.get("leader12"))
+            formatted.append({
+                "_id": user.get("_id", ""),
+                "person_id": user.get("person_id", "") or "",
+                "Name": name,
+                "Surname": surname,
+                "Email": user.get("email", "") or "",
+                "Number": user.get("phone_number", "") or "",
+                "Leader @1": resolve_leader_at_1_from_leader_at_12(leader_at_12),
+                "Leader @12": leader_at_12,
+                "Leader @144": leader_name(user.get("leader144")),
+                "Leader @1728": leader_name(user.get("leader1728")),
+                "invited_by": user.get("invited_by", "") or "",
+                "role": user.get("role", "") or "",
+                "label": label,
+            })
+
+        return {"users": formatted, "results": formatted, "total": len(formatted)}
 
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error fetching users: {e}")

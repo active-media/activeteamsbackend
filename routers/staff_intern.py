@@ -1,6 +1,6 @@
 """Staff & Intern Statistics — weekly Friday/Sunday service targets.
 
-Classification (``staffStatus``) lives on the MongoDB ``People`` document; the
+Classification (``staffStatus``) lives on the Supabase ``People`` row; the
 per-person, per-service, per-week targets live in the Supabase
 ``service_targets`` table (see ``migrations/001_service_targets_staff_intern.sql``).
 
@@ -15,13 +15,11 @@ from datetime import datetime, date, time, timedelta
 from typing import Optional, Dict, Any, List
 
 import pytz
-from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException, Query, Body
 
 from auth.utils import get_current_user, SUPREME_ADMIN_EMAIL
-from supabase_client import get_supabase
+from supabase_client import get_supabase, get_supabase_admin
 from supabase_errors import handle_supabase_error
-from database import people_collection, events_collection
 
 router = APIRouter(prefix="/staff-intern", tags=["staff-intern"])
 
@@ -96,12 +94,21 @@ def _non_negative_int(value: Any, field: str) -> int:
 
 
 async def _person_identity(person_id: str) -> Dict[str, str]:
-    """Name / email / organisation for a person, best effort from Mongo."""
+    """Name / email / organisation for a person, best effort from Supabase."""
     identity = {"leader_name": "", "email": "", "organization": ""}
-    if not ObjectId.is_valid(person_id):
+    pid = str(person_id or "").strip()
+    if not pid:
         return identity
     try:
-        person = await people_collection.find_one({"_id": ObjectId(person_id)})
+        res = (
+            get_supabase_admin()
+            .table("People")
+            .select("_id, Name, Surname, Email, Organization")
+            .eq("_id", pid)
+            .limit(1)
+            .execute()
+        )
+        person = (res.data or [None])[0]
     except Exception:
         person = None
     if not person:
@@ -119,29 +126,18 @@ async def _person_identity(person_id: str) -> Dict[str, str]:
 
 
 async def _match_service_event(service: str, target_date: date) -> Optional[Dict[str, Any]]:
-    """Best-effort match of a real Friday/Sunday service event for the date."""
+    """Best-effort match of a real Friday/Sunday service event for the date (Supabase)."""
     weekday = target_date.strftime("%A")
     try:
-        query = {
-            "$and": [
-                {
-                    "$or": [
-                        {"isGlobal": True},
-                        {"is_global": True},
-                        {"eventTypeName": "Church Service"},
-                        {"event_type_name": "Church Service"},
-                        {"Event Type": "Church Service"},
-                    ]
-                },
-                {
-                    "$or": [
-                        {"recurring_day": {"$regex": service, "$options": "i"}},
-                        {"recurring_days": {"$regex": service, "$options": "i"}},
-                    ]
-                },
-            ]
-        }
-        docs = await events_collection.find(query).limit(25).to_list(length=25)
+        res = (
+            get_supabase_admin()
+            .table("events")
+            .select("_id,UUID,Event Name,eventName,recurring_day,recurring_days,eventTypeName,isGlobal")
+            .or_(f"recurring_day.ilike.%{service}%,recurring_days.ilike.%{service}%")
+            .limit(25)
+            .execute()
+        )
+        docs = res.data or []
     except Exception:
         return None
     for event in docs:
@@ -464,8 +460,6 @@ async def upsert_target(
     week_id = (payload.get("week_identifier") or current_week_identifier()).strip()
     parse_week_identifier(week_id)
 
-    if not ObjectId.is_valid(person_id):
-        raise HTTPException(status_code=400, detail="Invalid person ID")
 
     existing = _fetch_one(person_id, week_id, service)
     if existing and existing.get("closed"):
