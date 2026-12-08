@@ -144,5 +144,6 @@ class ReportScheduleRecord(BaseModel):
     time_of_day: str | None = None
     format: str
     recipients: list[str]
+    report_link: str | None = None
     active: bool
     created_by: str | None = None

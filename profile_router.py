@@ -51,7 +51,7 @@ def _normalize_gender(gender: Optional[str]) -> str:
     return gender_map.get(str(gender).strip(), str(gender).strip())
 
 
-def _format_user(user: dict) -> dict:
+def _format_user(user: dict, person: dict) -> dict:
     """Flatten a Users row into the standard profile response shape."""
     org = user.get("Organization") or user.get("organization") or ""
     return {
@@ -69,9 +69,9 @@ def _format_user(user: dict) -> dict:
         "organization":   org,
         "Organization":   org,
         "org_id":         user.get("org_id", ""),
-        "leader12":       user.get("leader12", ""),
-        "leader144":      user.get("leader144", ""),
-        "leader1728":     user.get("leader1728", ""),
+        "leader12":       person.get("Leader @12", ""),
+        "leader144":      person.get("Leader @144", ""),
+        "leader1728":     person.get("Leader @1728", ""),
         "stage":          user.get("stage", ""),
         "is_supreme_admin": is_true(user.get("is_supreme_admin")),
     }
@@ -114,53 +114,53 @@ def _can_manage_profile(user: dict) -> bool:
     )
 
 
-def _resolve_root_leader_name(person_id: Optional[str], fallback: Any = None) -> Any:
-    if not person_id:
-        return fallback
+# def _resolve_root_leader_name(person_id: Optional[str], fallback: Any = None) -> Any:
+#     if not person_id:
+#         return fallback
 
-    try:
-        person_result = (
-            _supabase_admin.table("People")
-            .select("*")
-            .eq("_id", str(person_id))
-            .limit(1)
-            .execute()
-        )
-        person = (person_result.data or [None])[0]
-        if not person:
-            person_result = (
-                _supabase_admin.table("People")
-                .select("*")
-                .eq("person_id", str(person_id))
-                .limit(1)
-                .execute()
-            )
-            person = (person_result.data or [None])[0]
-        if not person:
-            return fallback
+#     try:
+#         person_result = (
+#             _supabase_admin.table("People")
+#             .select("*")
+#             .eq("_id", str(person_id))
+#             .limit(1)
+#             .execute()
+#         )
+#         person = (person_result.data or [None])[0]
+#         if not person:
+#             person_result = (
+#                 _supabase_admin.table("People")
+#                 .select("*")
+#                 .eq("person_id", str(person_id))
+#                 .limit(1)
+#                 .execute()
+#             )
+#             person = (person_result.data or [None])[0]
+#         if not person:
+#             return fallback
+# 
+    #     root_id = person.get("LeaderPath[0]")
+    #     path = person.get("LeaderPath")
+    #     if not root_id and isinstance(path, (list, tuple)) and path:
+    #         root_id = path[0]
+    #     if not root_id:
+    #         return fallback
 
-        root_id = person.get("LeaderPath[0]")
-        path = person.get("LeaderPath")
-        if not root_id and isinstance(path, (list, tuple)) and path:
-            root_id = path[0]
-        if not root_id:
-            return fallback
+    #     leader_result = (
+    #         _supabase_admin.table("People")
+    #         .select("Name, Surname")
+    #         .eq("_id", str(root_id))
+    #         .limit(1)
+    #         .execute()
+    #     )
+    #     leader = (leader_result.data or [None])[0]
+    #     if not leader:
+    #         return fallback
 
-        leader_result = (
-            _supabase_admin.table("People")
-            .select("Name, Surname")
-            .eq("_id", str(root_id))
-            .limit(1)
-            .execute()
-        )
-        leader = (leader_result.data or [None])[0]
-        if not leader:
-            return fallback
-
-        full_name = f"{leader.get('Name') or ''} {leader.get('Surname') or ''}".strip()
-        return full_name or fallback
-    except Exception:
-        return fallback
+    #     full_name = f"{leader.get('Name') or ''} {leader.get('Surname') or ''}".strip()
+    #     return full_name or fallback
+    # except Exception:
+    #     return fallback
 
 
 # ─── GET /profile/{user_id} ───────────────────────────────────────────────────
@@ -199,16 +199,45 @@ async def get_profile(
         raise HTTPException(status_code=404, detail=f"User not found: {user_id}")
 
     user = rows[0]
-
+    
+     # FETCHING THE USERS LEADERS BY COLLECTION THEIR RECORDS IN THE PEOPLES TABLE
+    try:
+        peopleRes = (
+            _supabase_admin.table("People")
+            .select("*")
+            .eq("Email", user["email"])
+            .limit(1)
+            .execute()
+        )
+        peopleRows = peopleRes.data or []
+        
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"User lookup failed: {e}")
+      
+    if not peopleRows:
+              raise HTTPException(status_code=404, detail=f"User not found: {user_id}")
+      
+    people = peopleRows[0]  
+    
+    
+    
+    print(f'IS PEOPLE ACTUALLY COLLECTING ANYTHING {people}')
+    
+    
+    
     # ── Resolve leader IDs → names ─────────────────────────────────────────
     leaders = get_person_leader_fields(user.get("person_id")) or {}
 
-    leader_at_1 = _resolve_root_leader_name(
-        user.get("person_id"),
-        leaders.get("Leader @1"),
-    )
-    leader_at_12 = leaders.get("Leader @12")
-    leader_at_144 = leaders.get("Leader @144")
+    # leader_at_1 = _resolve_root_leader_name(
+    #     people.get("Leader @1"),
+    #     user.get("person_id"),
+    #     leaders.get("Leader @1"),
+    # )
+    
+    leader_at_1 = people.get("Leader @1") 
+    leader_at_12 = people.get("Leader @12") 
+    leader_at_144 = people.get("Leader @144") 
+    leader_at_1728 = people.get("Leader @1728") 
     # ── Also try to enrich invited_by from People table ───────────────────
     invited_by = user.get("invited_by", "")
     if not invited_by and leader_at_1:
@@ -217,15 +246,17 @@ async def get_profile(
         else:
             invited_by = str(leader_at_1).strip()
 
-    base = _format_user(user)
+    base = _format_user( user, people )
     base["invited_by"] = invited_by
     base["leader_path"] = [uid for uid in [
-        user.get("leader12"), user.get("leader144"), user.get("leader1728")
+        # user.get("leader12"), user.get("leader144"), user.get("leader1728")
+        people.get("Leader @12"), people.get("Leader @144"), people.get("Leader @1728")
     ] if uid]
     base["leaders"] = {
         "leaderAt1":   leader_at_1,
         "leaderAt12":  leader_at_12,
         "leaderAt144": leader_at_144,
+        "leaderAt1728": leader_at_1728,
     }
     return base
 
@@ -278,13 +309,8 @@ async def update_profile(
         raise HTTPException(status_code=404, detail="User not found")
 
     # ── Build update payload from allowed fields only ──────────────────────
-    if "email" in profile_update:
-        raise HTTPException(
-            status_code=400,
-            detail="Email changes must be completed through the verified account email flow",
-        )
-
-    allowed_fields = {"phone_number", "home_address"}
+    target = rows[0]
+    allowed_fields = {"phone_number", "home_address", "email"}
     if _can_manage_profile(current_user):
         allowed_fields.update({"name", "surname", "date_of_birth", "gender"})
 
@@ -295,7 +321,29 @@ async def update_profile(
             value = profile_update[field]
             if field == "gender":
                 value = _normalize_gender(value)
+            if field == "email":
+                value = str(value).strip().lower()
             payload[field] = value
+
+    # Handle email change: keep Supabase Auth and Users table in sync.
+    new_email = payload.get("email")
+    old_email = (target.get("email") or "").strip().lower()
+    if new_email and new_email != old_email:
+        try:
+            auth_users = _supabase_admin.auth.admin.list_users()
+            supabase_uuid = next(
+                (u.id for u in auth_users if (u.email or "").lower() == old_email),
+                None,
+            )
+            if supabase_uuid:
+                _supabase_admin.auth.admin.update_user_by_id(
+                    supabase_uuid,
+                    {"email": new_email, "email_confirm": True},
+                )
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Email update failed: {e}")
+    elif new_email == old_email:
+        payload.pop("email", None)
 
     if not payload:
         # Nothing to update — just return current state

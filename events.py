@@ -284,6 +284,7 @@ async def create_event(event: EventCreate, current_user: dict = Depends(get_curr
             "class_level": event_data.get("class_level", 0),
             "total_sessions": event_data.get("total_sessions", 0),
             "required_sessions": event_data.get("required_sessions", 0),
+            "running": True,
             "leader_at_1": leader1,
             "leader_at_12": leader12,
             "leader_at_12_email": leader12email,
@@ -1112,7 +1113,7 @@ async def get_other_events(
         if not is_global:
             fetched_other_events = supabase.rpc("get_general_events",{"p_event_type_id": event_type_id}).execute().data
         else:
-            fetched_other_events = supabase.rpc("get_global_events").execute().data
+            fetched_other_events = supabase.rpc("get_global_events",{}).execute().data
 
         # print("fetched events",fetched_other_events)
         fetched_event_ids = [ 
@@ -3397,12 +3398,32 @@ async def create_consolidation(
                 notes = "Gave life during service"
                 source_display = "Service"
                 description = "Consolidation task gave life during service"
-        if consolidation.task_type in ("service follow up", "new_person", "New person"):
+        task_type = (consolidation.task_type or "").strip().lower().replace(" ", "_")
+        is_new_person_task = task_type in {"service_follow_up", "new_person"}
+        if is_new_person_task:
             description = "New person consolidation task"
             notes = "New person added during consolidation"
 
+        event_id = consolidation.event_id or session.get("event_id")
+        if is_new_person_task:
+            new_person_payload = {
+                "event_id": event_id,
+                "mongo_id": str(person.get("_id") or consolidation.person_id),
+                "name": consolidation.person_name or person.get("Name", ""),
+                "surname": consolidation.person_surname or person.get("Surname", ""),
+                "email": consolidation.person_email or person.get("Email", ""),
+                "phone": consolidation.person_phone or person.get("Number", ""),
+                "gender": person.get("Gender") or "",
+                "invited_by": person.get("InvitedBy") or "",
+                "notes": consolidation.notes or notes,
+                "is_checked_in": bool(consolidation.is_check_in),
+                "needs_db_entry": False,
+                "person_id": person.get("person_id"),
+            }
+            supabase.table("event_new_people").insert(new_person_payload).execute()
+
         event_consolidation = {
-        "event_id": consolidation.event_id or  session.get("event_id"),
+        "event_id": event_id,
         "person_name": consolidation.person_name,
         "person_surname": consolidation.person_surname,
         "person_email": consolidation.person_email ,
@@ -3450,7 +3471,7 @@ async def create_consolidation(
             "contacted_person_phone":consolidation.person_phone,
             "created_at": datetime.now().isoformat(),
             "created_by": current_user.get("email"),
-            "is_consolidation_task":"true",
+            "is_consolidation_task":True,
             "Organization": current_user.get("Organization"),
             "org_id": current_user.get("org_id"),
         }
@@ -3546,7 +3567,7 @@ async def get_persistent_attendees(
                     "phone":         att.get("phone", ""),
                     "leader12":      leader_at_12,
                     "leader144":     event_leader if event_leader != leader_at_12 or event_leader != att.get("full_name", "")  else "",
-                    "checked_in":    att.get("is_checked_in", True),
+                    "checked_in":    att.get("is_checked_in", None) or att.get("is_present",True),
                     "decision":      att.get("decision", ""),
                     "check_in_date": att.get("check_in_date", ""),
                     "priceName":     att.get("priceName", ""),

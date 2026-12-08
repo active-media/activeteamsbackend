@@ -62,7 +62,6 @@ from __future__ import annotations
 
 import logging
 from operator import eq
-import secrets
 from datetime import datetime
 from typing import Optional
 
@@ -272,7 +271,8 @@ async def get_service_checkin_real_time_data(
         # ── Fetch new people ─────────────────────────────────────────────────
         np_query = supabase.table("event_new_people").select("*").eq("event_id", event_id)
         if is_recurring and instance_date:
-            np_query = np_query.eq("session_date", instance_date)
+            pass
+            # np_query = np_query.eq("session_date", instance_date)
         np_resp = np_query.execute()
         new_people = np_resp.data or []
 
@@ -423,9 +423,9 @@ async def service_checkin_person(
     Check in an existing person (type='attendee') or add a new visitor
     (type='new_person') to a service event.
 
-    For attendees the record lands in event_session_attendees (recurring) or
-    event_attendees (non-recurring).
-    For new visitors the record goes into event_new_people.
+    Attendee records land in event_service_attendees or
+    event_ticketed_attendees. New visitors also receive an attendee record;
+    their event_new_people record is created by /consolidations.
     """
     try:
         raw_event_id: str = checkin_data.get("event_id", "")
@@ -450,10 +450,6 @@ async def service_checkin_person(
 
         session = supabase.table("event_sessions").select("*").eq("session_id", session_id).execute().data[0]
         if checkin_type == "attendee":
-            full_name = f"{person_data.get('Name', '')} {person_data.get('Surname', '')}".strip()
-
-            
-
             # Prevent duplicate check-in
             dup = (
                 supabase.table(att_table)
@@ -475,13 +471,18 @@ async def service_checkin_person(
                     {
                         "session_id": session_id,
                         "event_id": sb_event_id,
-                        "full_name": full_name,
+                        "full_name": person_data.get("full_name") or f"{person_data.get('name', '')} {person_data.get('surname', '')}".strip(),
                         "email": person_data.get("email", ""),
                         "phone": person_data.get("number", ""),
                         "is_checked_in": True,
                         "check_in_date": now_iso,
                         "person_id": person_data.get("person_id") or person_data.get("id"),
                         "mongo_person_id": person_data.get("mongo_person_id"),
+                        "event_name": event.get("event_name") or event.get("eventName", "Unknown Event"),
+                        "leader_at_1": person_data.get("leader1"),
+                        "leader_at_12": person_data.get("leader12"),
+                        "leader_at_144": person_data.get("leader144"),
+                        "invited_by": person_data.get("invitedBy"),
                     }
                 )
                 .execute()
@@ -502,9 +503,9 @@ async def service_checkin_person(
             )
             present_count = present_count_resp.count or 0
                 
-
+ 
             return {
-                "message": f"{full_name} checked in",
+                "message": f"{person_data.get('full_name')} checked in",
                 "type": "attendee",
                 "attendee": attendee_record,
                 "present_count": present_count,
@@ -514,32 +515,6 @@ async def service_checkin_person(
         # ── New visitor ──────────────────────────────────────────────────────
         elif checkin_type == "new_person":
             full_name = person_data.get('fullName')
-            new_person_id = f"new_{secrets.token_urlsafe(8)}"
-            new_person_payload = {
-                "event_id": sb_event_id,
-                "mongo_id": new_person_id,
-                "person_id": person_data.get("person_id"),
-                "name": person_data.get("name", ""),
-                "surname": person_data.get("surname", ""),
-                "email": person_data.get("email", ""),
-                "phone": person_data.get("phone", ""),
-                "gender": person_data.get("gender", ""),
-                "invited_by": person_data.get("invitedBy", ""),
-                "notes": person_data.get("notes", ""),
-                "is_checked_in": True,
-                "needs_db_entry": True,
-                "added_at": now_iso,
-            }
-            # if is_recurring and instance_date:
-            #     new_person_payload["session_date"] = instance_date
-
-            insert_resp = (
-                supabase.table("event_new_people")
-                .insert(new_person_payload)
-                .execute()
-            )
-            new_person_record = insert_resp.data[0] if insert_resp.data else new_person_payload
-
             insert_resp2 = (
                 supabase.table(att_table)
                 .insert(
@@ -551,7 +526,11 @@ async def service_checkin_person(
                         "phone": person_data.get("number", ""),
                         "is_checked_in": True,
                         "check_in_date": now_iso,
-                        "person_id": person_data.get("person_id")
+                        "person_id": person_data.get("person_id"),
+                        "leader_at_1": person_data.get("leader1"),
+                        "leader_at_12": person_data.get("leader12"),
+                        "leader_at_144": person_data.get("leader144"),
+                        "invited_by": person_data.get("invitedBy"),
                     }
                 )
                 .execute()
@@ -568,7 +547,7 @@ async def service_checkin_person(
             return {
                 "message": "Visitor added to event",
                 "type": "new_person",
-                "new_person": new_person_record,
+                "new_person": attendee_record,
                 "new_people_count": count,
                 "success": True,
             }
@@ -1777,7 +1756,6 @@ async def _fetch_service_checkin_event_rows(
 
 
 @router.get("/service-checkin/events-history")
-# @router.get("/service-checkin/eventsdata")
 async def get_service_checkin_events(
     session_id:str,
     start_date: Optional[str] = Query("2024-10-10"),
@@ -1829,6 +1807,7 @@ async def get_service_checkin_events(
         # if session_date:
         #     new_people_resp = new_people_resp.eq("session_date", session_date)
         new_people = new_people_resp.execute().data or []
+        print('NEW PEOPLE RESP ======================>>>>>>>>>>>>>.', new_people)
         for i in new_people:
             for attendee in attendees:
                 if i.get("person_id") == attendee.get("person_id"):

@@ -546,6 +546,8 @@ async def migrate_legacy_account(payload: dict = Body(...)):
     email = _normalize_email(str(payload.get("email") or ""))
     password = str(payload.get("password") or "")
 
+    # print("You are in  the right endpoint ")
+
     if not email or not password:
         raise HTTPException(status_code=400, detail="Email and password are required")
 

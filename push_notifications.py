@@ -210,9 +210,10 @@ def send_event_notification():
                           
 @router.post("/run-job/send-notifications")
 def run_send_notifications_job(background_tasks: BackgroundTasks, x_cron_secret: str = Header(None)):
+    print()
     expected = os.environ["CRON_SECRET"]
-    # if not x_cron_secret or not secrets.compare_digest(x_cron_secret, expected):
-    #     raise HTTPException(status_code=401, detail="Unauthorized")
+    if not x_cron_secret or not secrets.compare_digest(x_cron_secret, expected):
+        raise HTTPException(status_code=401, detail="Unauthorized")
     print("Running send notifications job...")
     background_tasks.add_task(send_event_notification)  # your existing job function
     return {"status": "started"}

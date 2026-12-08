@@ -14,7 +14,8 @@ from supabase_helpers.supabase_connection import supabase_admin
 
 PAGE_SIZE = 1000
 EVENT_SELECT = (
-    "*, events!inner(event_name, event_type_name, Organization, event_leader, "
+    "*, events!event_sessions_event_id_fkey!inner("
+    "event_name, event_type_name, Organization, event_leader, "
     "is_school_cell, location)"
 )
 

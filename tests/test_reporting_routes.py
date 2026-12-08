@@ -317,8 +317,10 @@ def test_cells_export_fetcher_applies_campus_and_dates(monkeypatch):
         def __init__(self, rows):
             self.rows = rows
             self.filters = {}
+            self.select_query = None
 
-        def select(self, *_args):
+        def select(self, query):
+            self.select_query = query
             return self
 
         def gte(self, key, value):
@@ -339,16 +341,21 @@ def test_cells_export_fetcher_applies_campus_and_dates(monkeypatch):
     ]
 
     class Supabase:
-        def table(self, _name):
-            return Query(rows)
+        def __init__(self):
+            self.query = Query(rows)
 
-    monkeypatch.setattr("supabase_helpers.supabase_connection.supabase", Supabase())
+        def table(self, _name):
+            return self.query
+
+    supabase = Supabase()
+    monkeypatch.setattr("supabase_helpers.supabase_connection.supabase", supabase)
 
     result = excel_export._get_weekly_cells_data(
         {"Organization": "Example Org"}, "2025-02-01", "2025-02-28", campus="North"
     )
 
     assert [row["event_id"] for row in result] == ["north"]
+    assert "events!event_sessions_event_id_fkey!inner(" in supabase.query.select_query
 
 
 class FakeResult:

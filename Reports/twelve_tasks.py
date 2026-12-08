@@ -15,9 +15,22 @@ from supabase_helpers.weekly_buckets import build_week_buckets
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-# Task assignees are reconciled to the current People IDs used by Admin target rows.
+# Task member IDs match the person IDs used by Admin target rows.
 # ---------------------------------------------------------------------------
-PERSON_KEY_FIELDS = ("assignedfor", "assigned_to_email")
+def _parse_task_timestamp(value) -> Optional[datetime]:
+    if not value:
+        return None
+    try:
+        text = str(value).strip()
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        parsed = datetime.fromisoformat(text)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+    except (TypeError, ValueError):
+        return None
+
 
 # ---------------------------------------------------------------------------
 # Indicator colors — must match the legend in the exported report.
@@ -298,81 +311,93 @@ def sb_set_target(person_id: str, target: int, updated_by: Optional[str] = None)
 
 
 # ---------------------------------------------------------------------------
-# Task counting — fixed to only count actually-COMPLETED tasks, using
-# completedAt as the sole date field. Previously this also matched on
-# followup_date (due date) and created_at, which inflated counts with
-# tasks that were merely due or newly created, not completed.
+# Task counting follows GET /tasks: assigned_to_email identifies the owner
+# and followup_date determines the reporting period, regardless of status.
 # ---------------------------------------------------------------------------
 
-def _count_completed_by_person(
+def _count_tasks_by_person(
     tasks: list[dict],
     start: datetime,
     end: datetime,
-    person_aliases: Optional[dict[str, str]] = None,
+    email_to_person_id: Optional[dict[str, str]] = None,
 ) -> dict[str, int]:
-    """Count completed tasks per person within the given period.
-
-    Only tasks with status=="completed" are counted. Completion is
-    determined by the completedAt field only (not followup_date or
-    created_at, which previously inflated counts with non-completed work).
-
-    Tasks are matched by person key using PERSON_KEY_FIELDS ("assignedfor"
-    preferred, fallback "assigned_to_email"). The result is a dict mapping
-    person_id -> count of completed tasks whose completedAt falls within
-    [start, end] inclusive.
-    """
-    start_iso, end_iso = _iso(start), _iso(end)
+    """Count tasks using the same assigned_to_email ownership as GET /tasks."""
     counts: dict[str, int] = defaultdict(int)
+    email_to_person_id = email_to_person_id or {}
 
     for task in tasks:
-        if task.get("status") != "completed":
+        followup_date = _parse_task_timestamp(task.get("followup_date"))
+        if followup_date is None:
+            continue
+        if not (start <= followup_date <= end):
             continue
 
-        completed_at = str(task.get("completedAt") or "")
-        if not (start_iso <= completed_at <= end_iso):
-            continue
-
-        person_key = None
-        for field in PERSON_KEY_FIELDS:
-            value = str(task.get(field) or "").strip()
-            if value:
-                mapped_person = (person_aliases or {}).get(value.casefold())
-                if mapped_person:
-                    person_key = mapped_person
-                    break
-                if person_aliases is None:
-                    person_key = value
-                    break
-        if person_key:
-            counts[person_key] += 1
+        assigned_email = str(task.get("assigned_to_email") or "").strip().lower()
+        person_id = email_to_person_id.get(assigned_email)
+        if person_id:
+            counts[person_id] += 1
 
     return dict(counts)
 
 
-def _fetch_completed_tasks(start: datetime, end: datetime, org_filter: Optional[dict] = None) -> list[dict]:
-    """Fetch all completed Tasks within the given date span.
+def sb_get_twelve_tasks_actuals_for_week(
+    week_identifier: str,
+    org_filter: Optional[dict] = None,
+    person_ids: Optional[list[str]] = None,
+) -> dict[str, int]:
+    """Return weekly task counts keyed by target person ID."""
+    year_text, week_text = week_identifier.split("-W", 1)
+    week_start_date = datetime.fromisocalendar(int(year_text), int(week_text), 1).date()
+    start = datetime.combine(week_start_date, datetime.min.time(), tzinfo=timezone.utc)
+    end = start + timedelta(days=7) - timedelta(microseconds=1)
+    people = _fetch_target_people(person_ids or [])
+    email_to_person_id = {
+        str(person.get("Email") or "").strip().lower(): person_id
+        for person_id, person in people.items()
+        if person.get("Email")
+    }
+    tasks = _fetch_report_tasks(
+        start,
+        end,
+        org_filter=org_filter,
+        assigned_to_emails=list(email_to_person_id),
+    )
+    return _count_tasks_by_person(tasks, start, end, email_to_person_id)
 
-    Filters on status='completed' and completedAt between start/end (ISO
-    strings via _iso). If org_filter is provided, only tasks matching
-    that Organization value are included.
 
-    Returns a list of task dicts from Supabase. This single fetch covers
-    both the "last week" and "this week" periods, avoiding two round-trips.
-    """
+def _fetch_report_tasks(
+    start: datetime,
+    end: datetime,
+    org_filter: Optional[dict] = None,
+    assigned_to_emails: Optional[list[str]] = None,
+) -> list[dict]:
+    """Fetch target owners' Tasks using the same ownership field as GET /tasks."""
+    if assigned_to_emails is not None and not assigned_to_emails:
+        return []
     task_q = (
         supabase.table("Tasks")
-        .select("_id, name, taskType, status, completedAt, assignedfor, assigned_to_email")
-        .eq("status", "completed")
-        .gte("completedAt", _iso(start))
-        .lte("completedAt", _iso(end))
+        .select("_id, assigned_to_email, followup_date")
+        .gte("followup_date", _iso(start))
+        .lte("followup_date", _iso(end))
     )
 
     if org_filter:
         org_value = org_filter.get("Organization") or org_filter.get("organization")
         if org_value:
             task_q = task_q.eq("Organization", org_value)
+    if assigned_to_emails is not None:
+        task_q = task_q.in_("assigned_to_email", assigned_to_emails)
 
-    return task_q.execute().data or []
+    rows = []
+    offset = 0
+    page_size = 1000
+    while True:
+        page = task_q.range(offset, offset + page_size - 1).execute().data or []
+        rows.extend(page)
+        if len(page) < page_size:
+            break
+        offset += page_size
+    return rows
 
 
 # ---------------------------------------------------------------------------
@@ -456,17 +481,20 @@ def sb_get_twelve_tasks_report(
             dict.fromkeys(str(row["person_id"]) for row in targets if row.get("person_id"))
         )
         people = _fetch_target_people(person_ids)
-        person_aliases = {}
-        for person_id, person in people.items():
-            person_aliases[person_id.casefold()] = person_id
-            email = str(person.get("Email") or "").strip().casefold()
-            if email:
-                person_aliases[email] = person_id
-
+        email_to_person_id = {
+            str(person.get("Email") or "").strip().lower(): person_id
+            for person_id, person in people.items()
+            if person.get("Email")
+        }
         if week_ranges:
             fetch_start = min(period_start, week_ranges[0][2])
             fetch_end = period_end
-            tasks = _fetch_completed_tasks(fetch_start, fetch_end, org_filter=org_filter)
+            tasks = _fetch_report_tasks(
+                fetch_start,
+                fetch_end,
+                org_filter=org_filter,
+                assigned_to_emails=list(email_to_person_id),
+            )
         else:
             tasks = []
     except Exception:
@@ -474,10 +502,14 @@ def sb_get_twelve_tasks_report(
         raise
 
     counts_by_week = {
-        week_identifier: _count_completed_by_person(tasks, previous_start, previous_end, person_aliases)
+        week_identifier: _count_tasks_by_person(
+            tasks, previous_start, previous_end, email_to_person_id
+        )
         for week_identifier, _canonical_identifier, previous_start, previous_end in week_ranges
     }
-    actuals_for_period = _count_completed_by_person(tasks, period_start, period_end, person_aliases)
+    actuals_for_period = _count_tasks_by_person(
+        tasks, period_start, period_end, email_to_person_id
+    )
     previous_period_start = period_start - (period_end - period_start + timedelta(microseconds=1))
     previous_period_end = period_start - timedelta(microseconds=1)
     canonical_by_identifier = {

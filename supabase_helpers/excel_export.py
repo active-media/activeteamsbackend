@@ -101,23 +101,24 @@ def _get_weekly_cells_data(
     end_date: str,
     visible_leader_ids: Optional[set[str]] = None,
     campus: Optional[str] = None,
+    school_cell: bool = False,
 ) -> list[dict]:
     """
     Fetch every event_sessions row in the date window (joined to events),
-    then filter down to Cells-type sessions (and the caller's org, if any)
-    in Python — never via SDK filters on the joined `events` columns.
+    then filter down to the requested cell type (and the caller's org, if
+    any) in Python — never via SDK filters on joined `events` columns.
     """
     from supabase_helpers.supabase_connection import supabase as sb
 
+    events = sb.table("events").select("event_id, Organization, event_leader, event_name, is_school_cell, location").eq("is_school_cell", True).eq("running", True).execute().data or []
     response = (
         sb.table("event_sessions")
         .select(
-            "session_date, week_identifier, checked_in_count, event_id, "
-            "is_did_not_meet, "
-            "events!inner(event_name, event_type_name, Organization, event_leader, is_school_cell, location)"
+            "session_date, week_identifier, checked_in_count, event_id, is_did_not_meet"
         )
         .gte("session_date", start_date)
         .lte("session_date", end_date)
+        .in_("event_id", [e["event_id"] for e in events]) 
         .execute()
     )
     raw_rows = response.data or []
@@ -139,17 +140,10 @@ def _get_weekly_cells_data(
         if row.get("is_did_not_meet"):
             continue
 
-        ev = row.get("events") or {}
-        event_type = (ev.get("event_type_name") or "").strip().lower()
-        if event_type != "cells":
-            continue
-
-        if org_value:
-            event_org = (ev.get("Organization") or "").strip().lower()
-            if event_org != org_value:
-                continue
-        if campus and (ev.get("location") or "") != campus:
-            continue
+        for e in events:
+            if e["event_id"] == row.get("event_id"):
+                ev = e
+                break
 
         rows.append({
             "session_date":     row.get("session_date"),
@@ -181,7 +175,8 @@ def _get_weekly_cells_data(
             if any(identity in row["event_leader"].casefold() for identity in identities)
         ]
 
-    logger.info("[excel_export] Rows after filtering to Cells: %d", len(rows))
+    report_type = "School Cells" if school_cell else "Cells"
+    logger.info("[excel_export] Rows after filtering to %s: %d", report_type, len(rows))
     if raw_rows and not rows:
         logger.warning(
             "[excel_export] All rows dropped by filter - sample event data: %s",
@@ -521,6 +516,7 @@ def build_cells_excel(
     end_date: str,
     visible_leader_ids: Optional[set[str]] = None,
     campus: Optional[str] = None,
+    school_cell: bool = False,
 ) -> bytes:
     """
     Build and return raw .xlsx bytes:
@@ -533,7 +529,9 @@ def build_cells_excel(
         LineChart, Reference, SeriesLabel, get_column_letter,
     ) = _get_openpyxl()
 
-    rows = _get_weekly_cells_data(org_filter, start_date, end_date, visible_leader_ids, campus)
+    rows = _get_weekly_cells_data(
+        org_filter, start_date, end_date, visible_leader_ids, campus, school_cell
+    )
     week_cols = _build_week_columns(rows)
     overall_weekly = _build_overall_weekly(rows)
     leaders = _build_leader_matrix(rows)

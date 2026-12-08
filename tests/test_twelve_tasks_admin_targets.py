@@ -9,6 +9,7 @@ class MockSupabaseQuery:
         self.client = client
         self.table_name = table
         self.filters = []
+        self.range_window = None
 
     def select(self, _columns):
         return self
@@ -29,6 +30,10 @@ class MockSupabaseQuery:
         self.filters.append(("lte", column, value))
         return self
 
+    def range(self, start, end):
+        self.range_window = (start, end)
+        return self
+
     def execute(self):
         rows = self.client.tables.get(self.table_name, [])
         self.client.queries.append((self.table_name, list(self.filters)))
@@ -41,6 +46,9 @@ class MockSupabaseQuery:
                 rows = [row for row in rows if str(row.get(column) or "") >= expected]
             elif operation == "lte":
                 rows = [row for row in rows if str(row.get(column) or "") <= expected]
+        if self.range_window is not None:
+            start, end = self.range_window
+            rows = rows[start:end + 1]
         return SimpleNamespace(data=rows)
 
 
@@ -95,11 +103,12 @@ def admin_user(person_id, name, surname, email):
     }
 
 
-def completed(person_id, completed_at, organization=ORG):
+def task(person_id, followup_date, status="Open", organization=ORG):
     return {
-        "status": "completed",
-        "completedAt": completed_at,
-        "assignedfor": person_id,
+        "status": status,
+        "memberID": person_id,
+        "assigned_to_email": f"{person_id}@example.test",
+        "followup_date": followup_date,
         "Organization": organization,
     }
 
@@ -170,8 +179,8 @@ def test_month_sums_multiple_week_targets_and_actuals_per_person(monkeypatch):
         ],
         people=[person("person-1")],
         tasks=[
-            completed("person-1", "2026-11-03T10:00:00+00:00"),
-            completed("person-1", "2026-11-12T10:00:00+00:00"),
+            task("person-1", "2026-11-03T10:00:00+00:00"),
+            task("person-1", "2026-11-12T10:00:00+00:00"),
         ],
     )
 
@@ -184,16 +193,14 @@ def test_month_sums_multiple_week_targets_and_actuals_per_person(monkeypatch):
     assert report["rows"][0]["week_identifier"] == "2026-W45, 2026-W46"
 
 
-def test_admin_user_ids_resolve_names_and_email_assigned_actuals(monkeypatch):
+def test_actuals_match_daily_tasks_assignee_email_to_admin_person(monkeypatch):
     supabase = MockSupabase(
         targets=[target("admin-user-1", 10)],
         users=[admin_user("admin-user-1", "Gloire", "Tsina", "gloire@example.test")],
         tasks=[
             {
-                "status": "completed",
-                "completedAt": "2026-11-03T10:00:00+00:00",
+                **task("creator", "2026-11-03T10:00:00+00:00", status="Open"),
                 "assigned_to_email": "gloire@example.test",
-                "Organization": ORG,
             },
         ],
     )
@@ -211,6 +218,134 @@ def test_admin_user_ids_resolve_names_and_email_assigned_actuals(monkeypatch):
             "this_week": 1,
         },
     ]
+
+
+def test_actuals_count_tasks_assigned_to_target_person(monkeypatch):
+    supabase = MockSupabase(
+        targets=[target("target-person", 10)],
+        users=[admin_user("target-person", "Target", "Person", "target@example.test")],
+        tasks=[
+            {
+                **task("capturing-person", "2026-11-03T10:00:00+00:00"),
+                "assigned_to_user_id": "target-person",
+                "assignedfor": "target@example.test",
+                "assigned_to_email": "target@example.test",
+            },
+        ],
+    )
+
+    report = report_for(monkeypatch, supabase, "thisWeek", WEEK_START, WEEK_END)
+
+    assert report["rows"][0]["this_week"] == 1
+
+
+def test_admin_weekly_actuals_match_assigned_to_email(monkeypatch):
+    supabase = MockSupabase(
+        targets=[],
+        users=[admin_user("target-person", "Target", "Person", "target@example.test")],
+        tasks=[
+            {
+                **task("capturing-person", "2026-11-03T10:00:00+00:00"),
+                "assignedfor": "target@example.test",
+                "assigned_to_email": "target@example.test",
+            },
+        ],
+    )
+    monkeypatch.setattr(twelve_tasks, "supabase", supabase)
+
+    actuals = twelve_tasks.sb_get_twelve_tasks_actuals_for_week(
+        "2026-W45",
+        org_filter={"Organization": ORG},
+        person_ids=["target-person"],
+    )
+
+    assert actuals == {"target-person": 1}
+
+
+def test_actuals_fetch_all_matching_task_pages(monkeypatch):
+    supabase = MockSupabase(
+        targets=[],
+        users=[admin_user("target-person", "Target", "Person", "target@example.test")],
+        tasks=[
+            {
+                "assigned_to_email": "target@example.test",
+                "followup_date": "2026-11-03T10:00:00+00:00",
+                "Organization": ORG,
+            }
+            for _ in range(1001)
+        ],
+    )
+    monkeypatch.setattr(twelve_tasks, "supabase", supabase)
+
+    actuals = twelve_tasks.sb_get_twelve_tasks_actuals_for_week(
+        "2026-W45",
+        org_filter={"Organization": ORG},
+        person_ids=["target-person"],
+    )
+
+    assert actuals == {"target-person": 1001}
+
+
+def test_actuals_count_captured_tasks_by_followup_date_regardless_of_status(monkeypatch):
+    supabase = MockSupabase(
+        targets=[target("person-1", 12)],
+        people=[person("person-1")],
+        tasks=[
+            task("person-1", "2026-11-03T10:00:00+00:00", status="Completed"),
+            task("person-1", "2026-11-04T10:00:00+00:00", status="Open"),
+            task("person-1", "2026-11-05T10:00:00+00:00", status="Done"),
+        ],
+    )
+
+    report = report_for(monkeypatch, supabase, "thisWeek", WEEK_START, WEEK_END)
+
+    assert report["rows"][0]["this_week"] == 2
+
+
+def test_actuals_follow_daily_tasks_assignee_email_and_exclude_out_of_period(monkeypatch):
+    supabase = MockSupabase(
+        targets=[target("person-1", 12)],
+        people=[person("person-1")],
+        tasks=[
+            {
+                "status": "Open",
+                "memberID": "",
+                "assigned_to_user_id": "person-1",
+                "assigned_to_email": "someone-else@example.test",
+                "followup_date": "2026-11-03T10:00:00+00:00",
+                "Organization": ORG,
+            },
+            task("person-1", "2026-11-04T10:00:00+00:00"),
+            {
+                "status": "completed",
+                "memberID": "person-1",
+                "assigned_to_email": "someone-else@example.test",
+                "followup_date": "2026-10-31T23:59:59+00:00",
+                "Organization": ORG,
+            },
+        ],
+    )
+
+    report = report_for(monkeypatch, supabase, "thisWeek", WEEK_START, WEEK_END)
+
+    assert report["rows"][0]["this_week"] == 1
+
+
+def test_actuals_include_last_day_and_zero_task_targets(monkeypatch):
+    supabase = MockSupabase(
+        targets=[target("person-1", 5), target("person-2", 5)],
+        people=[person("person-1"), person("person-2")],
+        tasks=[task("person-1", "2026-11-08T23:59:59.999999+00:00")],
+    )
+
+    report = report_for(monkeypatch, supabase, "thisWeek", WEEK_START, WEEK_END)
+
+    assert {row["person_id"]: row["this_week"] for row in report["rows"]} == {
+        "person-1": 1,
+        "person-2": 0,
+    }
+    task_query = next(filters for table, filters in supabase.queries if table == "Tasks")
+    assert any(operation == "lte" and column == "followup_date" for operation, column, _ in task_query)
 
 
 def test_targets_outside_month_return_period_empty_state(monkeypatch):

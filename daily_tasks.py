@@ -1,6 +1,6 @@
 import logging
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional, List
 
 import pytz
@@ -259,7 +259,7 @@ async def create_task(
             cp = {}
 
         followup_iso = _parse_followup_date(d.get("followup_date"))
-        status       = d.get("status", "Open")
+        status = str(d.get("status") or "Open").strip().lower()
 
         # Reject past due dates and "completed" on future-dated tasks
         _validate_task_schedule(followup_iso, status, is_update=False)
@@ -272,6 +272,7 @@ async def create_task(
             "description":           d.get("description", ""),
             "followup_date":         followup_iso,
             "status":                status,
+            "completedAt":           datetime.now(timezone.utc).isoformat() if _is_completed_status(status) else None,
             "assignedfor":           assignedfor,
             "assigned_to_email":     assigned_to_email,
             "assigned_to_user_id":   d.get("assigned_to_user_id", ""),
@@ -335,58 +336,102 @@ async def get_my_special_tasks(
     end_date:      Optional[str] = Query(None),
     task_type:     Optional[str] = Query(None),
     status:        Optional[str] = Query(None),
+    task_stage:    Optional[str] = Query(None),
+    view_all:      bool          = Query(False),
     current_user:  dict          = Depends(get_current_user),
 ):
     try:
-        org_name   = _org_name_from_user(current_user)
-        user_email = (email or current_user.get("email", "")).strip().lower()
-        user_name  = f"{current_user.get('name', '')} {current_user.get('surname', '')}".strip()
+        org_name = _org_name_from_user(current_user)
+        current_user_email = (current_user.get("email") or "").strip().lower()
+        is_super_admin = current_user.get("role") == "super_admin"
+        is_leader = current_user.get("role") in ["admin", "leader", "manager", "org_admin"]
+        view_all_scope = bool(view_all and (is_leader or is_super_admin))
 
         if not org_name:
             raise HTTPException(status_code=403, detail="No organization found")
 
+        explicit_email_filter = bool(email)
+        emails = (
+            [value.strip().lower() for value in email.split(",") if value.strip()]
+            if email
+            else ([current_user_email] if current_user_email else [])
+        )
+        if explicit_email_filter and not (is_leader or is_super_admin):
+            emails = [current_user_email] if current_user_email else []
+        if not emails and not view_all_scope:
+            raise HTTPException(status_code=400, detail="User email not found")
+
+        query = supabase.table("Tasks").select("*").eq("Organization", org_name)
+        if emails and not view_all_scope:
+            if len(emails) == 1:
+                query = query.eq("assigned_to_email", emails[0])
+            else:
+                query = query.in_("assigned_to_email", emails)
+
         query = (
-            supabase.table("Tasks")
-            .select("*")
-            .eq('Organization', org_name)
-            .eq('assigned_to_email', user_email)
+            query
             .or_(
                 'is_consolidation_task.eq.true,'
                 '"taskType".ilike.consolidation,'
                 '"taskType".ilike.service follow up,'
                 '"taskType".ilike.cell consolidation,'
+                '"taskType".ilike.New Person,'
                 'consolidation_source.eq.cell_consolidation,'
                 'consolidation_source.eq.service_consolidation'
             )
-            .neq('consolidation_source', 'manual')
-            .neq('source_display', 'Manual')
-            .order("followup_date", desc=True)
+            .neq("source_display", "Manual")
+            .order("created_at", desc=True)
         )
 
-        # Optional date range filters
-        if start_date:
-            query = query.gte("followup_date", start_date)
-        if end_date:
-            query = query.lte("followup_date", f"{end_date}T23:59:59.999999")
-
         # Optional task type / status filters (case-insensitive contains)
-        if task_type:
-            query = query.ilike("taskType", f"%{task_type}%")
-        if status:
-            query = query.ilike("status", f"%{status}%")
+        # if task_type:
+        #     query = query.ilike("taskType", f"%{task_type}%")
+        stage_filter = (task_stage or status or "").strip().lower()
+        if stage_filter and stage_filter != "overdue":
+            query = query.ilike("status", f"%{stage_filter}%")
 
         rows = (query.limit(5000).execute().data) or []
+        print("ROWS =====>>>>>>.", rows)
 
-        def is_mine(row: dict) -> bool:
-            return (
-                (row.get("assignedfor") or "").lower() == user_email
-                or (row.get("assigned_to_email") or "").lower() == user_email
-                or (row.get("created_by") or "").lower() == user_email
-                or row.get("leader_name") == user_name
-                or row.get("leader_assigned") == user_name
-            )
+        now_utc = datetime.now(timezone.utc)
 
-        tasks = [_format_task_row(r) for r in rows if is_mine(r)]
+        def is_overdue(row: dict) -> bool:
+            stage = (row.get("status") or "").strip().lower()
+            if stage in ("completed", "done", "closed", "finished", "cancelled", "deleted"):
+                return False
+            due_raw = row.get("followup_date") or row.get("created_at")
+            if not due_raw:
+                return False
+            try:
+                due = datetime.fromisoformat(str(due_raw).replace("Z", "+00:00"))
+            except ValueError:
+                return False
+            if due.tzinfo is None:
+                due = due.replace(tzinfo=timezone.utc)
+            return due < now_utc
+
+        if stage_filter == "overdue":
+            rows = [row for row in rows if is_overdue(row)]
+        elif start_date or end_date:
+            period_start = date.fromisoformat(start_date) if start_date else None
+            period_end = date.fromisoformat(end_date) if end_date else None
+
+            def created_within_period(row: dict) -> bool:
+                created_day = _sast_date(row.get("created_at"))
+                if created_day is None:
+                    return False
+                return (
+                    (period_start is None or created_day >= period_start)
+                    and (period_end is None or created_day <= period_end)
+                )
+
+            rows = [
+                row
+                for row in rows
+                if created_within_period(row) or is_overdue(row)
+            ]
+
+        tasks = [_format_task_row(row) for row in rows]
         total = len(tasks)
         start = (page - 1) * limit
         page_tasks = tasks[start:start + limit]
@@ -841,6 +886,9 @@ async def update_task(
 
         if "assigned_to_email" in updated_task:
             payload["assigned_to_email"] = updated_task["assigned_to_email"].lower()
+
+        if "assigned_to_user_id" in updated_task:
+            payload["assigned_to_user_id"] = updated_task["assigned_to_user_id"]
 
         # Allow updating flattened contacted_person fields
         if "contacted_person" in updated_task:

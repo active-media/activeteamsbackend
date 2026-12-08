@@ -699,7 +699,7 @@ Name,Last Week,Target,This Week
 Alex Leader,2,3,4
 ```
 
-CSV responses use `text/csv` and a `Content-Disposition` filename; XLSX responses use the Office Open XML spreadsheet media type. PDF is not implemented.
+CSV responses use `text/csv` and a `Content-Disposition` filename; XLSX responses use the Office Open XML spreadsheet media type. PDF is not implemented for this direct export route. Scheduled reports support PDF attachments for all implemented report types.
 
 **Errors:** `401`, `403`, `422`, `501` known report or PDF export not implemented, `500` export failure; `404` unknown report type.
 

@@ -44,6 +44,7 @@ from people import router as people_router, get_people_paginated, get_all_people
 from profile_router import router as profile_router
 from push_notifications import router as push_notifications_router
 from routers.staff_intern import router as staff_intern_router
+from supabase_helpers.report_schedule_runner import router as report_schedule_router
 
 #add routers here:
 def include_router(app):
@@ -89,7 +90,10 @@ from supabase_helpers.supabase_stats import (
     sb_get_stats_cells,
     sb_get_stats_calendar_events,
 )
-from Reports.twelve_tasks import sb_get_twelve_tasks_report
+from Reports.twelve_tasks import (
+    sb_get_twelve_tasks_actuals_for_week,
+    sb_get_twelve_tasks_report,
+)
 from Reports.reports_routes import router as reports_router
 from reporting_core.router import router as reporting_router
 from reporting_core.router import CATALOG_BY_TYPE, LEGACY_SCHEDULE_TYPES
@@ -3692,6 +3696,7 @@ app.include_router(reporting_router)
 app.include_router(people_router)
 app.include_router(profile_router)
 app.include_router(push_notifications_router)
+app.include_router(report_schedule_router)
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
@@ -8602,17 +8607,11 @@ async def run_schedule_now(schedule_id: str, current_user: dict = Depends(requir
 
     # Now generate and send the report (same code path as scheduler)
     try:
-        from supabase_helpers.report_schedule_runner import _generate_report
-        from auth.email_utils import send_report_email
-        report_bytes = _generate_report(schedule)
-        recipients = schedule.get("recipients", [])
-        send_report_email(
-            to_email=recipients[0] if recipients else "",
-            subject=f"Scheduled Report: {schedule['report_type']}",
-            body=f"Your {schedule['report_type']} report has been generated.",
-            attachment_bytes=report_bytes,
-            filename=f"{schedule['report_type']}.{schedule['format']}",
-            mimetype=f"application/{schedule['format']}",
+        from supabase_helpers.scheduled_report_delivery import deliver_scheduled_report
+
+        await asyncio.to_thread(
+            deliver_scheduled_report,
+            {**schedule, "next_run_at": new_next_run},
         )
         # Mark success
         from supabase_helpers.report_schedules import mark_schedule_run
@@ -14299,11 +14298,20 @@ async def get_twelve_tasks_targets(
         query = query.eq('person_id', person_id)
     result = query.execute()
     targets = result.data or []
+    actuals = {}
+    if week and targets:
+        target_person_ids = [str(row.get('person_id')) for row in targets if row.get('person_id')]
+        actuals = sb_get_twelve_tasks_actuals_for_week(
+            week,
+            org_filter=org_filter,
+            person_ids=target_person_ids,
+        )
     transformed = []
     for row in targets:
         transformed.append({
             'person_id': row.get('person_id'),
             'target': row.get('target'),
+            'actual': actuals.get(str(row.get('person_id') or ''), 0),
             'week_identifier': row.get('week_identifier'),
             'organization': row.get('organization'),
             'is_default': row.get('is_default', False),

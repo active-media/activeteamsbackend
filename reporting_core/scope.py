@@ -27,14 +27,55 @@ def _normal(value: Any) -> str:
     return str(value or "").strip().casefold()
 
 
+def _normal_role(value: Any) -> str:
+    return "".join(ch for ch in _normal(value) if ch.isalnum())
+
+
 def _find_root(current_user: dict, people: list[dict]) -> dict | None:
-    user_id = str(current_user.get("user_id") or current_user.get("_id") or "")
+    user_ids = {
+        str(value).strip()
+        for value in (
+            current_user.get("user_id"),
+            current_user.get("_id"),
+            current_user.get("id"),
+            current_user.get("person_id"),
+            current_user.get("supabase_uuid"),
+        )
+        if str(value or "").strip()
+    }
     email = _normal(current_user.get("email"))
+    name = " ".join(
+        str(current_user.get(key) or "").strip()
+        for key in ("name", "surname")
+        if str(current_user.get(key) or "").strip()
+    )
+    name_normal = _normal(name)
+
     return next(
         (
             person for person in people
-            if (email and _normal(person.get("Email") or person.get("email")) == email)
-            or (user_id and str(person.get("_id") or "") == user_id)
+            if (
+                email
+                and _normal(person.get("Email") or person.get("email")) == email
+            )
+            or (
+                user_ids
+                and any(
+                    str(person.get(key) or "") in user_ids
+                    for key in (
+                        "_id", "person_id", "id", "supabase_uuid",
+                        "SupabaseUUID", "supabaseUserId", "auth_id", "user_id",
+                    )
+                )
+            )
+            or (
+                name_normal
+                and _normal(" ".join(
+                    str(person.get(key) or "").strip()
+                    for key in ("Name", "Surname")
+                    if str(person.get(key) or "").strip()
+                )) == name_normal
+            )
         ),
         None,
     )
@@ -104,11 +145,11 @@ def ensure_visible(scope: "ReportScope", leader_id: str) -> None:
 
 def build_report_scope(current_user: dict, people: list[dict] | None = None) -> ReportScope:
     role = str(current_user.get("role") or "").strip()
-    normalized_role = role.casefold()
-    is_super = bool(current_user.get("is_supreme_admin")) or normalized_role == "super_admin"
+    normalized_role = _normal_role(role)
+    is_super = bool(current_user.get("is_supreme_admin")) or normalized_role in {"superadmin", "supremeadmin"}
     user_id = str(current_user.get("user_id") or current_user.get("_id") or current_user.get("id") or "")
 
-    if not is_super and normalized_role not in {"admin", "leader", "leaderat12"}:
+    if not is_super and normalized_role not in {"admin", "leader", "leader12", "leaderat12", "leader144", "leaderat144", "leader1728", "leaderat1728"}:
         raise HTTPException(status_code=403, detail="This role cannot access reporting endpoints")
 
     organization = current_user.get("Organization") or current_user.get("organization")
@@ -126,6 +167,13 @@ def build_report_scope(current_user: dict, people: list[dict] | None = None) -> 
 
     leader_ids = _leader_ids(current_user, people)
     if not leader_ids:
+        fallback_ids = {
+            str(current_user.get(key) or "").strip()
+            for key in ("person_id", "supabase_uuid")
+            if str(current_user.get(key) or "").strip()
+        }
+        if fallback_ids:
+            return ReportScope(org_filter, False, role, user_id, fallback_ids)
         raise HTTPException(status_code=403, detail="Leader hierarchy could not be resolved")
     return ReportScope(org_filter, False, role, user_id, leader_ids)
 

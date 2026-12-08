@@ -50,3 +50,34 @@ def test_leader_without_resolvable_person_gets_403():
         build_report_scope({"role": "leader", "Organization": "Example Org", "user_id": "missing"}, [])
 
     assert error.value.status_code == 403
+
+
+def test_leader_resolves_from_person_id():
+    user = {
+        "role": "leaderat12",
+        "Organization": "Example Org",
+        "user_id": "auth-user-1",
+        "person_id": "leader-1",
+        "email": "different@example.test",
+    }
+    people = [
+        {"_id": "leader-1", "Email": "leader@example.test", "Name": "Alex Leader"},
+        {"_id": "child-1", "LeaderPath": ["leader-1", "child-1"]},
+    ]
+
+    scope = build_report_scope(user, people)
+
+    assert scope.visible_leader_ids == {"leader-1", "child-1"}
+
+
+def test_leader_falls_back_to_explicit_person_id():
+    user = {
+        "role": "Leader @12",
+        "Organization": "Example Org",
+        "user_id": "auth-user-1",
+        "person_id": "leader-1",
+    }
+
+    scope = build_report_scope(user, [])
+
+    assert scope.visible_leader_ids == {"leader-1"}
