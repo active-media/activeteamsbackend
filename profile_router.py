@@ -278,13 +278,8 @@ async def update_profile(
         raise HTTPException(status_code=404, detail="User not found")
 
     # ── Build update payload from allowed fields only ──────────────────────
-    if "email" in profile_update:
-        raise HTTPException(
-            status_code=400,
-            detail="Email changes must be completed through the verified account email flow",
-        )
-
-    allowed_fields = {"phone_number", "home_address"}
+    target = rows[0]
+    allowed_fields = {"phone_number", "home_address", "email"}
     if _can_manage_profile(current_user):
         allowed_fields.update({"name", "surname", "date_of_birth", "gender"})
 
@@ -295,7 +290,29 @@ async def update_profile(
             value = profile_update[field]
             if field == "gender":
                 value = _normalize_gender(value)
+            if field == "email":
+                value = str(value).strip().lower()
             payload[field] = value
+
+    # Handle email change: keep Supabase Auth and Users table in sync.
+    new_email = payload.get("email")
+    old_email = (target.get("email") or "").strip().lower()
+    if new_email and new_email != old_email:
+        try:
+            auth_users = _supabase_admin.auth.admin.list_users()
+            supabase_uuid = next(
+                (u.id for u in auth_users if (u.email or "").lower() == old_email),
+                None,
+            )
+            if supabase_uuid:
+                _supabase_admin.auth.admin.update_user_by_id(
+                    supabase_uuid,
+                    {"email": new_email, "email_confirm": True},
+                )
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Email update failed: {e}")
+    elif new_email == old_email:
+        payload.pop("email", None)
 
     if not payload:
         # Nothing to update — just return current state
