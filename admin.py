@@ -844,39 +844,110 @@ async def add_uuids_to_all_events(current_user: dict = Depends(get_current_user)
 # ===========================================================================
 
 
+def get_supabase_error_detail(error: Exception) -> str:
+    """Extract the useful message from a Supabase/GoTrue exception."""
+    detail = str(error)
+    json_method = getattr(error, "json", None)
+    try:
+        payload = json_method() if callable(json_method) else json_method
+        if isinstance(payload, dict):
+            detail = payload.get("msg") or payload.get("message") or detail
+    except Exception:
+        pass
+    return detail
+
+
+def find_existing_user_by_email(email: str) -> list:
+    """All Users rows for an email, case-insensitively (one role per email)."""
+    result = (
+        supabase.table("Users")
+        .select("_id, email, role")
+        .ilike("email", email)
+        .execute()
+    )
+    return result.data or []
+
+
 @router.post("/users", response_model=MessageResponse)
 async def create_user(user_data: UserCreater, current_user: dict = Depends(get_current_user)):
-    """Create a new user - Admin only."""
-    is_supreme = current_user.get("is_supreme_admin")
+    """Create a new user (admins and super admins) with a working auth account."""
+    is_supreme = current_user.get("is_supreme_admin") is True
 
     if not is_supreme and current_user.get("role") != "admin":
         raise HTTPException(status_code=403, detail="Admin access required")
 
+    email = (user_data.email or "").strip().lower()
+    if not email:
+        raise HTTPException(status_code=400, detail="Email is required")
+
+    valid_roles = ["admin", "leader", "leaderAt12", "user", "registrant"]
+    role = user_data.role or "user"
+    if role not in valid_roles:
+        raise HTTPException(status_code=400, detail="Invalid role")
+
+    if not is_supreme and role == "admin":
+        raise HTTPException(status_code=403, detail="Cannot create admin users")
+
+    org_name = (user_data.organization or "").strip() if is_supreme else ""
+    if not org_name:
+        org_name = get_org_name(current_user) or "Active Church"
+
     try:
-        existing = (
-            supabase.table("Users")
-            .select("_id")
-            .eq("email", user_data.email)
-            .limit(1)
-            .execute()
-        )
-        if existing.data:
-            raise HTTPException(status_code=400, detail="User with this email already exists")
+        if find_existing_user_by_email(email):
+            raise HTTPException(status_code=409, detail="User with this email already exists")
 
-        valid_roles = ["admin", "leader", "leaderAt12", "user", "registrant"]
-        if user_data.role not in valid_roles:
-            raise HTTPException(status_code=400, detail="Invalid role")
+        org_id = ""
+        try:
+            org_res = (
+                supabase.table("Organizations")
+                .select("_id")
+                .ilike("name", org_name)
+                .limit(1)
+                .execute()
+            )
+            if org_res.data:
+                org_id = org_res.data[0].get("_id", "")
+        except Exception as e:
+            print(f"Could not resolve organization id for {org_name}: {e}")
 
-        if not is_supreme and user_data.role == "admin":
-            raise HTTPException(status_code=403, detail="Cannot create admin users")
+        person_id = None
+        try:
+            person_res = (
+                supabase.table("People")
+                .select("person_id")
+                .ilike("Email", email)
+                .limit(1)
+                .execute()
+            )
+            if person_res.data:
+                person_id = person_res.data[0].get("person_id")
+        except Exception as e:
+            print(f"Could not resolve person id for {email}: {e}")
 
-        hashed_password = pwd_context.hash(user_data.password)
+        try:
+            auth_result = supabase.auth.admin.create_user(
+                {
+                    "email": email,
+                    "password": user_data.password,
+                    "email_confirm": True,
+                }
+            )
+        except Exception as e:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Could not create auth account: {get_supabase_error_detail(e)}",
+            )
+
+        auth_user = getattr(auth_result, "user", None)
+        auth_uuid = getattr(auth_user, "id", None)
 
         user_doc = {
+            "_id": str(uuid.uuid4()),
+            "supabase_uuid": auth_uuid,
             "name": user_data.name,
             "surname": user_data.surname,
-            "email": user_data.email,
-            "password": hashed_password,
+            "email": email,
+            "password": pwd_context.hash(user_data.password),
             "phone_number": user_data.phone_number,
             "date_of_birth": user_data.date_of_birth.isoformat() if user_data.date_of_birth else None,
             "home_address": user_data.address,
@@ -886,18 +957,28 @@ async def create_user(user_data: UserCreater, current_user: dict = Depends(get_c
             "leader144": user_data.leader144,
             "leader1728": user_data.leader1728,
             "stage": user_data.stage or "Win",
-            "role": user_data.role,
-            "Organization": get_org_name(current_user),
+            "role": role,
+            "Organization": org_name,
+            "org_id": org_id,
+            "person_id": person_id,
             "created_at": datetime.utcnow().isoformat(),
             "updated_at": datetime.utcnow().isoformat(),
         }
 
-        supabase.table("Users").insert(user_doc).execute()
+        try:
+            supabase.table("Users").insert(user_doc).execute()
+        except Exception as e:
+            if auth_uuid:
+                try:
+                    supabase.auth.admin.delete_user(auth_uuid)
+                except Exception as cleanup_error:
+                    print(f"Could not roll back auth user {auth_uuid}: {cleanup_error}")
+            raise HTTPException(status_code=500, detail=f"Error creating user: {str(e)}")
 
         await log_activity(
             user_id=get_user_id(current_user),
             action="USER_CREATED",
-            details=f"Created new user: {user_data.name} {user_data.surname} ({user_data.role})",
+            details=f"Created new user: {user_data.name} {user_data.surname} ({role})",
         )
 
         return MessageResponse(message=f"User {user_data.name} {user_data.surname} created successfully")
@@ -955,7 +1036,8 @@ async def get_all_users(
                 "email": u.get("email", ""),
                 "role": u.get("role", "user"),
                 "phone_number": u.get("phone_number"),
-                "organization": u.get("Organization") or "Unknown",
+                "Organization": u.get("Organization") or u.get("organization") or "N/A",
+                "organization": u.get("Organization") or u.get("organization") or "N/A",
                 "created_at": u.get("created_at"),
                 "date_of_birth": u.get("date_of_birth"),
                 "address": u.get("home_address"),
@@ -1107,14 +1189,14 @@ async def update_user_role(
 ):
     """Update a user's role - Admin only."""
     try:
-        is_supreme = current_user.get("is_supreme_admin")
+        is_supreme = current_user.get("is_supreme_admin") is True
 
         if not is_supreme and current_user.get("role") != "admin":
             raise HTTPException(status_code=403, detail="Admin access required")
 
         user_res = (
             supabase.table("Users")
-            .select("_id, name, surname, role, Organization")
+            .select("_id, name, surname, email, role, Organization")
             .eq("_id", user_id)
             .limit(1)
             .execute()
@@ -1125,12 +1207,25 @@ async def update_user_role(
         user = user_res.data[0]
 
         if not is_supreme:
-            if user.get("Organization") != get_org_name(current_user):
+            user_org_name = user.get("Organization") or user.get("organization")
+            if user_org_name != get_org_name(current_user):
                 raise HTTPException(status_code=403, detail="Cannot access users from other organizations")
 
         old_role = user.get("role", "user")
-        new_role = role_update.role
-        user_org = user.get("Organization", "")
+        new_role = (role_update.role or "").strip()
+        user_org = user.get("Organization") or user.get("organization") or ""
+
+        # Heal legacy duplicate accounts: an email must resolve to exactly one
+        # role, so keep the row being edited and remove the stale duplicates.
+        duplicate_rows = find_existing_user_by_email(user.get("email") or "")
+        for duplicate in duplicate_rows:
+            if str(duplicate.get("_id")) != str(user_id):
+                supabase.table("Users").delete().eq("_id", duplicate["_id"]).execute()
+                await log_activity(
+                    user_id=get_user_id(current_user),
+                    action="DUPLICATE_USER_REMOVED",
+                    details=f"Removed duplicate account for {user.get('email')}",
+                )
 
         ACTIVE_CHURCH_NAME = "Active Church"
         system_roles = ["admin", "leader", "leaderAt12", "user", "registrant"]
@@ -1176,15 +1271,15 @@ async def update_user_role(
 
 @router.delete("/users/{user_id}", response_model=MessageResponse)
 async def delete_user(user_id: str, current_user: dict = Depends(get_current_user)):
-    """Delete a user - Admin only."""
-    is_supreme = current_user.get("is_supreme_admin")
+    """Delete a user - super admins can delete anyone, admins only same-org non-admins."""
+    is_supreme = current_user.get("is_supreme_admin") is True
     if not is_supreme and current_user.get("role") != "admin":
         raise HTTPException(status_code=403, detail="Admin access required")
 
     try:
         user_res = (
             supabase.table("Users")
-            .select("_id, name, surname")
+            .select("_id, name, surname, role, Organization")
             .eq("_id", user_id)
             .limit(1)
             .execute()
@@ -1194,8 +1289,18 @@ async def delete_user(user_id: str, current_user: dict = Depends(get_current_use
 
         user = user_res.data[0]
 
-        if user["_id"] == get_user_id(current_user):
+        if str(user["_id"]) == get_user_id(current_user):
             raise HTTPException(status_code=400, detail="Cannot delete your own account")
+
+        if not is_supreme:
+            user_org = user.get("Organization") or user.get("organization")
+            if user_org != get_org_name(current_user):
+                raise HTTPException(
+                    status_code=403,
+                    detail="Cannot delete users from other organizations",
+                )
+            if (user.get("role") or "").lower() == "admin":
+                raise HTTPException(status_code=403, detail="Cannot delete another admin user")
 
         user_name = f"{user.get('name')} {user.get('surname')}"
 
