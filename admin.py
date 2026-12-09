@@ -132,6 +132,23 @@ def get_org_name(current_user: dict) -> Optional[str]:
     )
 
 
+def apply_org_filter(query, org_filter: Optional[str]):
+    """Filter the Users table by organization, ignoring case and spacing.
+
+    An exact ``eq`` match returned zero rows whenever the stored organization
+    name differed in case (e.g. "active church" vs "Active Church"), which
+    emptied the admin dashboard.
+    """
+    if not org_filter:
+        return query
+    cleaned = str(org_filter).strip()
+    if not cleaned:
+        return query
+    # Escape the LIKE wildcards so they are matched literally.
+    escaped = cleaned.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return query.ilike("Organization", escaped)
+
+
 def get_user_id(current_user: dict) -> str:
     """Return the user's id string regardless of which key it lives under."""
     return str(current_user.get("id") or current_user.get("_id") or "")
@@ -1019,8 +1036,7 @@ async def get_all_users(
             )
         )
 
-        if org_filter:
-            query = query.eq("Organization", org_filter)
+        query = apply_org_filter(query, org_filter)
 
         query = query.order("created_at", desc=True).range(skip, skip + limit - 1)
         result = query.execute()
@@ -1076,8 +1092,7 @@ async def get_admin_stats(
             org_filter = get_org_name(current_user)
 
         query = supabase.table("Users").select("role")
-        if org_filter:
-            query = query.eq("Organization", org_filter)
+        query = apply_org_filter(query, org_filter)
 
         result = query.execute()
         users = result.data or []
@@ -1138,8 +1153,7 @@ async def get_distinct_roles(
         system_roles = ["admin", "leader", "leaderAt12", "user", "registrant"]
 
         query = supabase.table("Users").select("role")
-        if org_filter:
-            query = query.eq("Organization", org_filter)
+        query = apply_org_filter(query, org_filter)
 
         result = query.execute()
         users = result.data or []
@@ -1639,9 +1653,9 @@ async def get_all_people(
         )
 
         if not is_supreme:
-            query = query.eq("Organization", get_org_name(current_user))
+            query = apply_org_filter(query, get_org_name(current_user))
         elif organization:
-            query = query.eq("Organization", organization)
+            query = apply_org_filter(query, organization)
 
         result = query.execute()
 
