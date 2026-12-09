@@ -36,6 +36,7 @@ Key field-name notes
 from __future__ import annotations
 
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 import logging
 import re
@@ -204,6 +205,46 @@ def _execute_all_pages(query_factory, page_size: int = 1000) -> list[dict]:
         if len(page) < page_size:
             return rows
         start += page_size
+
+
+def _execute_in_event_id_chunks(
+    event_ids: list[str],
+    query_factory,
+    *,
+    chunk_size: int = 100,
+    page_size: int = 1000,
+) -> list[dict]:
+    """Fetch rows for event IDs in chunks to avoid huge global scans / URL limits."""
+    if not event_ids:
+        return []
+    rows: list[dict] = []
+    seen: set[tuple[str, str, str]] = set()
+    for index in range(0, len(event_ids), chunk_size):
+        chunk = [str(event_id) for event_id in event_ids[index:index + chunk_size] if str(event_id)]
+        if not chunk:
+            continue
+        start = 0
+        while True:
+            page = (
+                query_factory(chunk)
+                .range(start, start + page_size - 1)
+                .execute()
+                .data or []
+            )
+            for row in page:
+                key = (
+                    str(row.get("session_id") or ""),
+                    str(row.get("event_id") or ""),
+                    str(row.get("session_date") or ""),
+                )
+                if key in seen:
+                    continue
+                seen.add(key)
+                rows.append(row)
+            if len(page) < page_size:
+                break
+            start += page_size
+    return rows
 
 
 def _filter_event_rows(events: list[dict], visible_leader_ids: Optional[set[str]], org_filter: Optional[dict]) -> list[dict]:
@@ -510,6 +551,11 @@ def sb_get_reporting_dashboard(
         ),
         org_filter,
     )
+    if visible_leader_ids is not None and not visible_leader_ids:
+        return _aggregate_reporting_dashboard(
+            period, start, end, [], [], [], 0, []
+        ) | {"new_visitors": 0}
+
     events = _execute_all_pages(event_query)
     if visible_leader_ids is not None:
         events = _filter_event_rows(events, visible_leader_ids, org_filter)
@@ -533,14 +579,23 @@ def sb_get_reporting_dashboard(
         campus_options.sort(key=lambda row: row["label"].casefold())
     if campus:
         events = [event for event in events if str(event.get("campus_id")) == str(campus)]
-    def sessions_query(from_date: date, to_date: date):
-        return lambda: supabase.table("event_sessions").select(
-            "event_id, session_date, status, checked_in_count, new_people_total"
-        ).eq("status", "complete").gte(
-            "session_date", from_date.isoformat()
-        ).lte("session_date", to_date.isoformat())
 
-    sessions = _execute_all_pages(sessions_query(start.date(), end.date()))
+    event_ids = [str(event.get("event_id")) for event in events if event.get("event_id") is not None]
+    if not event_ids:
+        return _aggregate_reporting_dashboard(
+            period, start, end, events, [], [], 0, campus_options
+        ) | {"new_visitors": 0}
+
+    def sessions_query(from_date: date, to_date: date):
+        return lambda chunk: (
+            supabase.table("event_sessions")
+            .select("event_id, session_date, status, checked_in_count, new_people_total")
+            .eq("status", "complete")
+            .gte("session_date", from_date.isoformat())
+            .lte("session_date", to_date.isoformat())
+            .in_("event_id", chunk)
+        )
+
     today = datetime.now(timezone.utc).date()
     duration = end.date() - start.date()
     # For in-progress periods compare against the same elapsed span of the
@@ -559,18 +614,30 @@ def sb_get_reporting_dashboard(
     else:
         previous_end = start.date() - timedelta(days=1)
         previous_start = previous_end - duration
-    previous_sessions = _execute_all_pages(sessions_query(previous_start, previous_end))
 
-    people_query = supabase.table("People").select("_id", count="exact")
-    if org_filter and org_filter.get("Organization"):
-        people_query = people_query.eq("Organization", org_filter["Organization"])
+    combined_from = min(start.date(), previous_start)
+    combined_to = max(end.date(), previous_end)
+    combined_sessions = _execute_in_event_id_chunks(event_ids, sessions_query(combined_from, combined_to))
+
+    def _in_range(rows: list[dict], from_date: date, to_date: date) -> list[dict]:
+        from_iso = from_date.isoformat()
+        to_iso = to_date.isoformat()
+        return [
+            row for row in rows
+            if from_iso <= str(row.get("session_date") or "")[:10] <= to_iso
+        ]
+
+    sessions = _in_range(combined_sessions, start.date(), end.date())
+    previous_sessions = _in_range(combined_sessions, previous_start, previous_end)
+
     if visible_leader_ids is not None and not visible_leader_ids:
         total_people = 0
-    elif visible_leader_ids is not None:
-        people_query = people_query.in_("_id", list(visible_leader_ids))
-        total_people = people_query.execute().count or 0
     else:
-        total_people = people_query.execute().count or 0
+        total_people = len(visible_leader_ids) if visible_leader_ids is not None else (
+            supabase.table("People").select("_id", count="exact").eq("Organization", org_filter["Organization"]).execute().count or 0
+            if org_filter and org_filter.get("Organization")
+            else supabase.table("People").select("_id", count="exact").execute().count or 0
+        )
 
     result = _aggregate_reporting_dashboard(
         period, start, end, events, sessions, previous_sessions, total_people, campus_options

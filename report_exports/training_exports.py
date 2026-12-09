@@ -97,14 +97,18 @@ def load_training(report_type, org_filter, start, end, visible_leader_ids=None):
                 roster.append({"event_id": by_session_event[sid], "mongo_person_id": None, "full_name": k.title(),
                                "leader12": "", "leader144": "", "registration_type": ""})
                 known.add((by_session_event[sid], k))
-    all_people = _select("People", "_id,Email,Name,Surname,Gender,Organization")
-    if org:
-        all_people = [p for p in all_people if clean(p.get("Organization") or p.get("organization")).casefold() == org.casefold()]
+    from reporting_core.scope import load_people_for_organization
+
+    all_people = load_people_for_organization({"Organization": org} if org else None)
     visible_people = [
         p for p in all_people
         if str(p.get("_id") or "").strip() in (visible_leader_ids or set())
     ] if visible_leader_ids is not None else all_people
-    gender = {str(p["_id"]): clean(p.get("Gender")).lower() for p in visible_people if p.get("_id")}
+    gender = {
+        str(p["_id"]): clean(p.get("Gender") or p.get("gender")).lower()
+        for p in visible_people
+        if p.get("_id")
+    }
     if visible_leader_ids is not None:
         roster = filter_rows_to_visible_people(
             roster,

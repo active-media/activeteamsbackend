@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 import logging
+import time
 from typing import Any
 
 from fastapi import Depends, HTTPException
@@ -12,6 +13,10 @@ from supabase_helpers.supabase_connection import supabase_admin
 
 
 logger = logging.getLogger(__name__)
+
+_PEOPLE_CACHE_TTL_SECONDS = 30
+_people_cache: dict[str, tuple[float, list[dict]]] = {}
+_PEOPLE_SELECT = "_id,person_id,Email,email,Name,Surname,Gender,gender,LeaderId,LeaderPath,LeaderPath[0],LeaderPath[1],LeaderPath[2],LeaderPath[3],LeaderPath[4],LeaderPath[5],LeaderPath[6],LeaderPath[7],Organization,organization"
 
 
 @dataclass(frozen=True)
@@ -213,12 +218,23 @@ def build_report_scope(current_user: dict, people: list[dict] | None = None) -> 
     return ReportScope(org_filter, False, role, user_id, leader_ids, root_id or None)
 
 
-def load_people_for_organization(org_filter: dict | None) -> list[dict]:
+def load_people_for_organization(
+    org_filter: dict | None,
+    *,
+    columns: str = _PEOPLE_SELECT,
+    use_cache: bool = True,
+) -> list[dict]:
+    organization = _normal((org_filter or {}).get("Organization"))
+    cache_key = f"{_people_cache_key(org_filter)}::{columns}"
+    if use_cache and organization:
+        cached = _people_cache.get(cache_key)
+        if cached and (time.monotonic() - cached[0]) < _PEOPLE_CACHE_TTL_SECONDS:
+            return list(cached[1])
+
     people: list[dict] = []
     offset, page = 0, 1000
-    organization = _normal((org_filter or {}).get("Organization"))
     while True:
-        query = supabase_admin.table("People").select("*")
+        query = supabase_admin.table("People").select(columns)
         if organization:
             query = query.eq("Organization", (org_filter or {}).get("Organization"))
         batch = query.range(offset, offset + page - 1).execute().data or []
@@ -228,14 +244,27 @@ def load_people_for_organization(org_filter: dict | None) -> list[dict]:
         offset += page
     if not organization:
         return people
-    return [
+    filtered = [
         person for person in people
         if _normal(person.get("Organization") or person.get("organization")) == organization
     ]
+    if use_cache:
+        _people_cache[cache_key] = (time.monotonic(), list(filtered))
+    return filtered
 
 
 def _load_organization_people(org_filter: dict) -> list[dict]:
     return load_people_for_organization(org_filter)
+
+
+def _people_cache_key(org_filter: dict | None) -> str:
+    organization = _normal((org_filter or {}).get("Organization"))
+    return f"org::{organization}"
+
+
+def _cache_people(org_filter: dict | None, people: list[dict]) -> list[dict]:
+    _people_cache[_people_cache_key(org_filter)] = (time.monotonic(), list(people))
+    return people
 
 
 async def get_report_scope(
@@ -246,7 +275,7 @@ async def get_report_scope(
         return preliminary
 
     try:
-        people = await asyncio.to_thread(_load_organization_people, preliminary.org_filter or {})
+        people = await asyncio.to_thread(load_people_for_organization, preliminary.org_filter or {})
         return build_report_scope(current_user, people)
     except HTTPException:
         raise
@@ -257,7 +286,7 @@ async def get_report_scope(
 
 def load_scope_people(scope: ReportScope) -> list[dict]:
     """All People rows the caller's organization covers (paginated past Supabase's 1000-row cap)."""
-    people: list[dict] = []
+    return load_people_for_organization(scope.org_filter)
     offset, page = 0, 1000
     while True:
         batch = (

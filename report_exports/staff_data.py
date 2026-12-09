@@ -42,11 +42,9 @@ def fetch_staff_report(
     if not roster:
         return {"groups": []}
 
-    people = T._select(
-        "People",
-        "_id,person_id,Email,Name,Surname,Organization",
-        eq={"Organization": org} if org else None,
-    )
+    from reporting_core.scope import load_people_for_organization
+
+    people = load_people_for_organization({"Organization": org} if org else None)
     if visible_leader_ids is not None:
         roster = filter_rows_to_visible_people(
             roster,
