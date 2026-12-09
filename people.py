@@ -18,6 +18,8 @@ router = APIRouter()
 # Columns needed by the client-side people cache (People page + Daily Tasks).
 # Deliberately NOT "select(*)" — the People table is wide, and fetching every
 # column for 17k+ rows is what made the cache load take forever.
+# NOTE: "staffStatus" is intentionally excluded — the Staff / Intern
+# classification is only exposed through the role-gated /staff-intern endpoints.
 PEOPLE_CACHE_COLUMNS = (
     '_id, person_id, Name, Surname, Email, Number, Gender, Birthday, Address, '
     'InvitedBy, Stage, org_id, Organization, UpdatedAt, '
@@ -387,7 +389,7 @@ async def get_all_people_minimal(current_user: dict = Depends(get_current_user))
                 ),
                 current_user,
             )
-            .limit(1000)
+            .limit(5000)
             .execute()
         )
 

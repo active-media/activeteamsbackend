@@ -9120,14 +9120,12 @@ async def update_staff_intern(
             current_user.get("is_supreme_admin", False) or
             email_text == SUPREME_ADMIN_EMAIL.lower()
         )
+        role_token = role_text.replace(" ", "").replace("@", "").replace("_", "").replace("-", "")
         allowed = (
             is_supreme or
-            role_text == "admin" or
-            "admin" in role_text or
-            role_text == "leaderat12" or
-            "leaderat12" in role_text or
-            "leader at 12" in role_text or
-            "leader@12" in role_text
+            role_token == "admin" or
+            role_token.endswith("admin") or
+            role_token in {"leaderat12", "leader12", "leaderat1", "leader1", "leader"}
         )
         if not allowed:
             raise HTTPException(status_code=403, detail="Not authorized to update staff/intern data")

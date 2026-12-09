@@ -18,8 +18,9 @@ from report_exports.training_exports import (
     TRAINING_REPORT_TYPES, build_training_view, build_training_xlsx, load_training,
 )
 from report_exports import build_report as build_export_report
-from report_exports.staff_data import fetch_staff_report
+from report_exports.staff_data import fetch_staff_report, fetch_staff_intern_service_targets
 from report_exports.staff_interns_youth import build_view as staff_view
+from report_exports.staff_interns_youth import build_staff_intern_view
 from supabase_helpers.excel_export import build_cells_excel
 from supabase_helpers.school_cell_report import sb_get_school_cell_report, build_school_cell_excel
 from supabase_helpers.service_targets import sb_get_service_target_report
@@ -232,6 +233,17 @@ async def _optional_dashboard_data(section: str, data_awaitable):
         return None
 
 
+async def _staff_intern_data(scope: ReportScope, period: ResolvedPeriod) -> dict:
+    start, end = _dates(period)
+    return await asyncio.to_thread(
+        fetch_staff_intern_service_targets,
+        scope.org_filter,
+        start,
+        end,
+        scope.visible_leader_ids,
+    )
+
+
 async def _report_envelope(
     report_type: str,
     scope: ReportScope,
@@ -254,10 +266,20 @@ async def _report_envelope(
             )
         if report_type == "staff_interns_youth":
             start, end = _dates(period)
-            payload = await asyncio.to_thread(
-                fetch_staff_report, scope.org_filter, start, end, scope.visible_leader_ids
+            payload, staff_intern = await asyncio.gather(
+                asyncio.to_thread(
+                    fetch_staff_report, scope.org_filter, start, end, scope.visible_leader_ids
+                ),
+                asyncio.to_thread(
+                    fetch_staff_intern_service_targets, scope.org_filter, start, end, scope.visible_leader_ids
+                ),
             )
-            return training_envelope(report_type, CATALOG_BY_TYPE[report_type].title, staff_view(payload), period)
+            view = staff_view(payload)
+            staff_intern_view = build_staff_intern_view(staff_intern)
+            view["kpis"] = [*view["kpis"], *staff_intern_view["kpis"]]
+            view["tables"] = [*view["tables"], *staff_intern_view["tables"]]
+            view["series"] = [*view["series"], *staff_intern_view["series"]]
+            return training_envelope(report_type, CATALOG_BY_TYPE[report_type].title, view, period)
         if report_type == "twelve_tasks":
             return twelve_tasks_envelope(await _twelve_tasks_data(scope, period), period)
         if report_type == "school_cell":
@@ -298,12 +320,13 @@ async def get_reporting_dashboard(
     scope = _organization_scope(scope, organization)
     resolved = _resolved_period(period, start_date, end_date)
     try:
-        data, service_data, twelve_data = await asyncio.gather(
+        data, service_data, twelve_data, staff_intern_data = await asyncio.gather(
             _dashboard_data(scope, resolved, campus),
             _optional_dashboard_data("Service Target", _service_target_data(scope, resolved)),
             _optional_dashboard_data("Twelve Tasks", _twelve_tasks_data(scope, resolved)),
+            _optional_dashboard_data("Staff/Interns", _staff_intern_data(scope, resolved)),
         )
-        return dashboard_envelope(data, resolved, campus, service_data, twelve_data)
+        return dashboard_envelope(data, resolved, campus, service_data, twelve_data, staff_intern_data)
     except HTTPException:
         raise
     except Exception as exc:

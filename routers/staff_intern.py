@@ -33,22 +33,43 @@ TABLE = "service_targets"
 # --------------------------------------------------------------------------- #
 # Helpers
 # --------------------------------------------------------------------------- #
-def is_authorized(user: dict) -> bool:
-    """admin / leader@12 / supreme admin may view and edit targets."""
-    role_text = (user.get("role") or "").lower().strip()
+def _role_token(user: dict) -> str:
+    return (user.get("role") or "").lower().strip().replace(" ", "").replace("@", "").replace("_", "").replace("-", "")
+
+
+def is_supreme(user: dict) -> bool:
     email_text = (user.get("email") or "").lower().strip()
-    is_supreme = bool(user.get("is_supreme_admin")) or email_text == SUPREME_ADMIN_EMAIL.lower()
-    return bool(
-        is_supreme
-        or role_text == "admin"
-        or "admin" in role_text
-        or role_text == "leaderat12"
-        or "leaderat12" in role_text
-        or "leader at 12" in role_text
-        or "leader@12" in role_text
-        or role_text == "leader12"
-        or "leader12" in role_text
-    )
+    flag = user.get("is_supreme_admin")
+    if flag is True or str(flag).lower() == "true":
+        return True
+    role_token = _role_token(user)
+    if role_token in {"superadmin", "supremeadmin"}:
+        return True
+    return email_text == SUPREME_ADMIN_EMAIL.lower()
+
+
+def is_admin(user: dict) -> bool:
+    """Only admins (and super admins) may edit a target that is already saved."""
+    if not user:
+        return False
+    if is_supreme(user):
+        return True
+    role_token = _role_token(user)
+    return role_token == "admin" or role_token == "administrator" or role_token.endswith("admin")
+
+
+def is_authorized(user: dict) -> bool:
+    """admin / leader@12 / leader@1 / supreme admin may view the staff-intern data."""
+    if not user:
+        return False
+    if is_supreme(user) or is_admin(user):
+        return True
+    role_token = _role_token(user)
+    # leader@12 / leader@1 (any spelling)
+    if role_token in {"leaderat12", "leader12", "leaderat1", "leader1", "leader"}:
+        return True
+    return False
+
 
 
 def current_week_identifier(now: Optional[datetime] = None) -> str:
@@ -332,12 +353,126 @@ def _insert(payload: dict) -> dict:
         res = get_supabase().table(TABLE).insert(payload).execute()
         return (res.data or [{}])[0]
     except Exception as e:
+        message = str(e).lower()
+        if "duplicate" in message or "unique" in message:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "A target for this person already exists for "
+                    f"{_require_service(payload.get('service'))} in week "
+                    f"{payload.get('week_identifier')}. "
+                    "If the other service still fails, apply "
+                    "migrations/002_service_targets_unique_service.sql so Friday "
+                    "and Sunday targets can coexist."
+                ),
+            )
         raise handle_supabase_error(e, bad_request_msg="Could not save service target")
+
+
+def _delete(row_id: Any) -> None:
+    try:
+        get_supabase().table(TABLE).delete().eq("id", row_id).execute()
+    except Exception as e:
+        raise handle_supabase_error(e, not_found_msg="Could not reset service target")
 
 
 # --------------------------------------------------------------------------- #
 # Routes
 # --------------------------------------------------------------------------- #
+@router.get("/people")
+async def list_staff_intern_people(
+    current_user: dict = Depends(get_current_user),
+):
+    """List the people that can be classified as Staff / Intern.
+
+    Only Supabase ``Users`` rows are loaded (app accounts), not the whole
+    ``People`` table. Each user is matched with its ``People`` row so the
+    client gets the People ``_id`` (used for targets) and the stored
+    ``staffStatus`` classification.
+    """
+    if not is_authorized(current_user):
+        raise HTTPException(status_code=403, detail="Not authorized to view staff/intern people")
+
+    admin = get_supabase_admin()
+
+    try:
+        users = (
+            admin.table("Users")
+            .select("_id, person_id, name, surname, email, role, staffStatus, Organization, org_id")
+            .limit(5000)
+            .execute()
+        ).data or []
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Could not load users: {e}")
+
+    if not users:
+        return {"people": [], "total": 0}
+
+    # Match Users -> People rows (People carries the People._id + staffStatus).
+    people_by_person_id: Dict[str, dict] = {}
+    people_by_email: Dict[str, dict] = {}
+    person_ids = [str(u.get("person_id") or "") for u in users if u.get("person_id")]
+    emails = [str(u.get("email") or "").strip().lower() for u in users if u.get("email")]
+
+    chunk_size = 100
+    for start in range(0, len(person_ids), chunk_size):
+        chunk = person_ids[start:start + chunk_size]
+        try:
+            rows = (
+                admin.table("People")
+                .select("_id, person_id, Name, Surname, Email, staffStatus")
+                .in_("person_id", chunk)
+                .execute()
+            ).data or []
+        except Exception:
+            rows = []
+        for row in rows:
+            key = str(row.get("person_id") or "")
+            if key and key not in people_by_person_id:
+                people_by_person_id[key] = row
+
+    for start in range(0, len(emails), chunk_size):
+        chunk = [e for e in emails[start:start + chunk_size] if e]
+        if not chunk:
+            continue
+        try:
+            rows = (
+                admin.table("People")
+                .select("_id, person_id, Name, Surname, Email, staffStatus")
+                .or_(",".join(f"Email.ilike.{e}" for e in chunk))
+                .execute()
+            ).data or []
+        except Exception:
+            rows = []
+        for row in rows:
+            key = str(row.get("Email") or "").strip().lower()
+            if key and key not in people_by_email:
+                people_by_email[key] = row
+
+    people = []
+    for user in users:
+        email = str(user.get("email") or "").strip().lower()
+        person = people_by_person_id.get(str(user.get("person_id") or ""))
+        if not person:
+            person = people_by_email.get(email)
+        people.append({
+            "_id": (person or {}).get("_id") or user.get("_id") or "",
+            "user_id": user.get("_id") or "",
+            "person_id": user.get("person_id") or "",
+            "Name": (person or {}).get("Name") or user.get("name") or "",
+            "Surname": (person or {}).get("Surname") or user.get("surname") or "",
+            "Email": user.get("email") or (person or {}).get("Email") or "",
+            "staffStatus": (
+                (person or {}).get("staffStatus")
+                or user.get("staffStatus")
+                or "none"
+            ),
+            "role": user.get("role") or "",
+        })
+
+    return {"people": people, "total": len(people)}
+
+
 @router.get("/targets")
 async def list_targets(
     week: Optional[str] = Query(None, description="Week identifier (YYYY-Www). Defaults to current week."),
@@ -449,7 +584,10 @@ async def upsert_target(
 ):
     """Create or update one person's target for a service in a week.
 
-    Locked (closed) targets cannot be edited; reopen first.
+    A target that has not been saved yet may be set by anyone with access
+    (admin, super admin, leader@12, leader@1). Once it is saved only admins
+    and super admins may edit it. Locked (closed) targets cannot be edited;
+    reopen first.
     """
     if not is_authorized(current_user):
         raise HTTPException(status_code=403, detail="Not authorized to update staff/intern targets")
@@ -464,6 +602,11 @@ async def upsert_target(
     existing = _fetch_one(person_id, week_id, service)
     if existing and existing.get("closed"):
         raise HTTPException(status_code=409, detail="Target is closed; reopen it before editing")
+    if existing and not is_admin(current_user):
+        raise HTTPException(
+            status_code=403,
+            detail="Only admins and super admins may edit a saved target",
+        )
 
     met = actual >= target
     now_iso = datetime.now(SAST).isoformat()
@@ -509,9 +652,16 @@ async def close_target(
     payload: dict = Body(default={}),
     current_user: dict = Depends(get_current_user),
 ):
-    """Close (lock) a target, finalising its met/not-met state."""
-    if not is_authorized(current_user):
-        raise HTTPException(status_code=403, detail="Not authorized to close staff/intern targets")
+    """Close (lock) a target, finalising its met/not-met state.
+
+    The caller may send ``met: true/false`` to decide the outcome, otherwise
+    it is calculated from actual vs target.
+    """
+    if not is_admin(current_user):
+        raise HTTPException(
+            status_code=403,
+            detail="Only admins and super admins may close staff/intern targets",
+        )
 
     service = _require_service(payload.get("service"))
     week_id = (payload.get("week_identifier") or current_week_identifier()).strip()
@@ -523,9 +673,11 @@ async def close_target(
 
     actual = existing.get("actual") or 0
     target = existing.get("target_count") or 0
+    requested_met = payload.get("met")
+    met = (actual >= target) if requested_met is None else bool(requested_met)
     patch = {
         "closed": True,
-        "met": actual >= target,
+        "met": met,
         "closed_at": datetime.now(SAST).isoformat(),
         "closed_by": current_user.get("email") or current_user.get("user_id") or "",
     }
@@ -540,8 +692,11 @@ async def reopen_target(
     current_user: dict = Depends(get_current_user),
 ):
     """Reopen a closed target so it can be edited again."""
-    if not is_authorized(current_user):
-        raise HTTPException(status_code=403, detail="Not authorized to reopen staff/intern targets")
+    if not is_admin(current_user):
+        raise HTTPException(
+            status_code=403,
+            detail="Only admins and super admins may reopen staff/intern targets",
+        )
 
     service = _require_service(payload.get("service"))
     week_id = (payload.get("week_identifier") or current_week_identifier()).strip()
@@ -554,3 +709,29 @@ async def reopen_target(
     patch = {"closed": False, "closed_at": None, "closed_by": None}
     row = _update(existing["id"], patch)
     return {"success": True, "target": _serialize(row or {**existing, **patch})}
+
+
+@router.delete("/targets/{person_id}")
+async def reset_target(
+    person_id: str,
+    service: str = Query(...),
+    week_identifier: Optional[str] = Query(default=None),
+    current_user: dict = Depends(get_current_user),
+):
+    """Reset a target: remove the saved target/actual so it can be entered again."""
+    if not is_admin(current_user):
+        raise HTTPException(
+            status_code=403,
+            detail="Only admins and super admins may reset staff/intern targets",
+        )
+
+    service = _require_service(service)
+    week_id = (week_identifier or current_week_identifier()).strip()
+    parse_week_identifier(week_id)
+
+    existing = _fetch_one(person_id, week_id, service)
+    if not existing:
+        return {"success": True, "deleted": False, "week_identifier": week_id}
+
+    _delete(existing["id"])
+    return {"success": True, "deleted": True, "week_identifier": week_id}

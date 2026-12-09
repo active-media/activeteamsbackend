@@ -44,6 +44,7 @@ def dashboard_envelope(
     campus: str | None = None,
     service_target: dict | None = None,
     twelve_tasks: dict | None = None,
+    staff_intern: dict | None = None,
 ) -> DashboardEnvelope:
     rows = data.get("cells") or []
     attendance = _number(data.get("total_attendance"))
@@ -71,6 +72,17 @@ def dashboard_envelope(
     tasks_hint = f"Target {sum(targets):,.0f}" if targets else "Targets unavailable"
     new_visitors = data.get("new_visitors")
     attendance_hint = "Sum of check-ins across completed services"
+    staff_intern = staff_intern or {}
+    staff_intern_count = _number(staff_intern.get("staff_count"))
+    intern_count = _number(staff_intern.get("intern_count"))
+    staff_intern_value = None
+    if staff_intern_count is not None or intern_count is not None:
+        staff_intern_value = (staff_intern_count or 0) + (intern_count or 0)
+    staff_intern_hint = (
+        f"{staff_intern_count or 0} staff, {intern_count or 0} interns"
+        if staff_intern_value is not None
+        else "No verified source data"
+    )
     active_cell_sessions = data.get("active_cell_sessions")
     active_cells_hint = (
         f"{active_cell_sessions:,} completed sessions"
@@ -94,7 +106,7 @@ def dashboard_envelope(
             {"key": "plan_40", "label": "Plan 40", "value": _ministry_kpi(ministry_by_name, "Plan 40"), "format": "number", "hint": _ministry_hint(ministry_by_name, "Plan 40")},
             {"key": "service_target", "label": "Service Target", "value": target_total, "format": "number", "hint": target_hint},
             {"key": "twelve_tasks", "label": "Twelve Tasks", "value": task_value, "format": "number", "hint": tasks_hint},
-            {"key": "staff_interns_youth", "label": "Staff/Interns/Youth", "value": None, "format": "number", "hint": "No verified source data"},
+            {"key": "staff_interns_youth", "label": "Staff/Interns/Youth", "value": staff_intern_value, "format": "number", "hint": staff_intern_hint},
         ],
         "tables": [
             {
