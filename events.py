@@ -262,6 +262,13 @@ async def create_event(event: EventCreate, current_user: dict = Depends(get_curr
             leader12 = f"{leader12Query[0].get('Name')} {leader12Query[0].get('Surname')}"
             leader12email = leader12Query[0].get("Email")
 
+        leader144Query = supabase.table("People").select("*").eq("_id", leader.get("LeaderPath[2]")).limit(1).execute().data
+        leader144 = ""
+        leader144email = ""
+        if leader144Query:
+            leader144 = f"{leader144Query[0].get('Name')} {leader144Query[0].get('Surname')}"
+            leader144email = leader144Query[0].get("Email")
+
         
         final_data = {
             "event_name": event_data.get("eventName","No Event Name"),
@@ -288,6 +295,8 @@ async def create_event(event: EventCreate, current_user: dict = Depends(get_curr
             "leader_at_1": leader1,
             "leader_at_12": leader12,
             "leader_at_12_email": leader12email,
+            "leader_at_144": leader144,
+            "leader_at_144_email": leader144email,
         } 
         print("Final event creation data",final_data) 
 
