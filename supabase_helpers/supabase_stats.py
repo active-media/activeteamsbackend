@@ -42,6 +42,7 @@ import re
 from zoneinfo import ZoneInfo
 from typing import Optional
 
+from reporting_core.scope import filter_rows_to_visible_people, load_people_for_organization
 from supabase_helpers.supabase_connection import supabase
 from supabase_helpers.weekly_buckets import build_week_buckets
 
@@ -203,6 +204,32 @@ def _execute_all_pages(query_factory, page_size: int = 1000) -> list[dict]:
         if len(page) < page_size:
             return rows
         start += page_size
+
+
+def _filter_event_rows(events: list[dict], visible_leader_ids: Optional[set[str]], org_filter: Optional[dict]) -> list[dict]:
+    if visible_leader_ids is None:
+        return events
+    people = load_people_for_organization(org_filter)
+    return filter_rows_to_visible_people(
+        events,
+        {str(person_id) for person_id in visible_leader_ids},
+        people,
+        person_id_keys=(),
+        identity_keys=("event_leader", "event_leader_email"),
+    )
+
+
+def _filter_task_rows(tasks: list[dict], visible_leader_ids: Optional[set[str]], org_filter: Optional[dict]) -> list[dict]:
+    if visible_leader_ids is None:
+        return tasks
+    people = load_people_for_organization(org_filter)
+    return filter_rows_to_visible_people(
+        tasks,
+        {str(person_id) for person_id in visible_leader_ids},
+        people,
+        person_id_keys=("person_id",),
+        identity_keys=("assignedfor", "assigned_to_email"),
+    )
 
 
 def _person_key(row: dict) -> str | None:
@@ -478,35 +505,14 @@ def sb_get_reporting_dashboard(
         start, end = _period_range(period)
     event_query = lambda: _apply_org_events(
         supabase.table("events").select(
-            "event_id, event_name, event_type_name, event_leader, location, campus_id, event_date, status, is_active, Organization"
+            "event_id, event_name, event_type_name, event_leader, event_leader_email, "
+            "location, campus_id, event_date, status, is_active, Organization"
         ),
         org_filter,
     )
     events = _execute_all_pages(event_query)
     if visible_leader_ids is not None:
-        people = _execute_all_pages(
-            lambda: supabase.table("People").select("_id, Name, Surname, Email")
-        )
-        visible_leader_names = set()
-        for person in people:
-            if str(person.get("_id") or "") not in visible_leader_ids:
-                continue
-            full_name = " ".join(
-                str(person.get(key) or "").strip()
-                for key in ("Name", "Surname")
-                if str(person.get(key) or "").strip()
-            )
-            if full_name:
-                visible_leader_names.add(full_name.casefold())
-            if person.get("Email"):
-                visible_leader_names.add(str(person["Email"]).casefold())
-        events = [
-            event for event in events
-            if any(
-                identity and identity in str(event.get("event_leader") or "").casefold()
-                for identity in visible_leader_names
-            )
-        ]
+        events = _filter_event_rows(events, visible_leader_ids, org_filter)
     campus_ids = sorted({str(event["campus_id"]) for event in events if event.get("campus_id") is not None})
     campus_options = []
     if campus_ids:
@@ -558,9 +564,13 @@ def sb_get_reporting_dashboard(
     people_query = supabase.table("People").select("_id", count="exact")
     if org_filter and org_filter.get("Organization"):
         people_query = people_query.eq("Organization", org_filter["Organization"])
-    if visible_leader_ids is not None:
+    if visible_leader_ids is not None and not visible_leader_ids:
+        total_people = 0
+    elif visible_leader_ids is not None:
         people_query = people_query.in_("_id", list(visible_leader_ids))
-    total_people = people_query.execute().count or 0
+        total_people = people_query.execute().count or 0
+    else:
+        total_people = people_query.execute().count or 0
 
     result = _aggregate_reporting_dashboard(
         period, start, end, events, sessions, previous_sessions, total_people, campus_options
@@ -614,19 +624,28 @@ def _event_query(org_filter: Optional[dict], *, cells_only: bool):
     return _apply_org_events(query, org_filter)
 
 
-def _visible_events(events: list[dict], user_scope: Optional[dict], *, cells_only: bool) -> list[dict]:
+def _visible_events(
+    events: list[dict],
+    user_scope: Optional[dict],
+    *,
+    cells_only: bool,
+    visible_leader_ids: Optional[set[str]] = None,
+    org_filter: Optional[dict] = None,
+) -> list[dict]:
+    if visible_leader_ids is not None:
+        return _filter_event_rows(events, visible_leader_ids, org_filter)
     if not user_scope:
         return events
     role = str(user_scope.get("role") or "").lower().replace("_", "").replace(" ", "")
-    if user_scope.get("is_super") or role in {"admin", "leaderat12", "registrant"}:
+    if user_scope.get("is_super") or role == "admin":
         return events
 
-    email = str(user_scope.get("email") or "").strip().lower()
-    name = str(user_scope.get("name") or "").strip().lower()
+    email = str(user_scope.get("email") or "").strip().casefold()
+    name = str(user_scope.get("name") or "").strip().casefold()
 
     def is_visible(event: dict) -> bool:
-        event_email = str(event.get("event_leader_email") or "").strip().lower()
-        event_name = str(event.get("event_leader") or "").strip().lower()
+        event_email = str(event.get("event_leader_email") or "").strip().casefold()
+        event_name = str(event.get("event_leader") or "").strip().casefold()
         is_global = event.get("is_global") is True
         if not cells_only and is_global:
             return True
@@ -661,6 +680,7 @@ def sb_get_stats_cells(
     end_date: str,
     org_filter: Optional[dict] = None,
     user_scope: Optional[dict] = None,
+    visible_leader_ids: Optional[set[str]] = None,
 ) -> dict:
     """Build period-scoped cell instances from Supabase events and sessions."""
     start = date.fromisoformat(start_date)
@@ -671,7 +691,10 @@ def sb_get_stats_cells(
     events = _fetch_all_pages(
         lambda: _event_query(org_filter, cells_only=True)
     )
-    events = _visible_events(events, user_scope, cells_only=True)
+    events = _visible_events(
+        events, user_scope, cells_only=True,
+        visible_leader_ids=visible_leader_ids, org_filter=org_filter,
+    )
     events = [event for event in events if event.get("is_active") is not False]
     event_ids = {str(event.get("event_id")) for event in events if event.get("event_id")}
 
@@ -741,6 +764,7 @@ def sb_get_stats_calendar_events(
     end_date: str,
     org_filter: Optional[dict] = None,
     user_scope: Optional[dict] = None,
+    visible_leader_ids: Optional[set[str]] = None,
 ) -> dict:
     """Return non-cell calendar occurrences from Supabase event definitions."""
     start = date.fromisoformat(start_date)
@@ -749,7 +773,10 @@ def sb_get_stats_calendar_events(
         raise ValueError("end_date must be on or after start_date")
 
     events = _fetch_all_pages(lambda: _event_query(org_filter, cells_only=False))
-    events = _visible_events(events, user_scope, cells_only=False)
+    events = _visible_events(
+        events, user_scope, cells_only=False,
+        visible_leader_ids=visible_leader_ids, org_filter=org_filter,
+    )
     results = []
     for event in events:
         if event.get("is_active") is False:
@@ -789,6 +816,7 @@ def _is_completed_flag(status: str, task_type: str) -> bool:
 def sb_get_stats_overview(
     period: str = "monthly",
     org_filter: Optional[dict] = None,
+    visible_leader_ids: Optional[set[str]] = None,
 ) -> dict:
     """
     Supabase replacement for GET /stats/overview.
@@ -810,7 +838,19 @@ def sb_get_stats_overview(
         .not_.in_("status", ["Complete", "complete", "closed", "did_not_meet"])
     )
     cell_q = _apply_org_events(cell_q, org_filter)
-    outstanding_cells = cell_q.execute().count or 0
+    if visible_leader_ids is None:
+        outstanding_cells = cell_q.execute().count or 0
+    else:
+        cell_rows = _execute_all_pages(
+            lambda: _apply_org_events(
+                supabase.table("events").select(
+                    "event_id, event_leader, event_leader_email, status, Organization"
+                ).in_("event_type_name", _CELL_TYPE_VALUES)
+                .not_.in_("status", ["Complete", "complete", "closed", "did_not_meet"]),
+                org_filter,
+            )
+        )
+        outstanding_cells = len(_filter_event_rows(cell_rows, visible_leader_ids, org_filter))
 
     # ── Outstanding Tasks ───────────────────────────────────────────────────
     task_q = (
@@ -819,7 +859,17 @@ def sb_get_stats_overview(
         .not_.in_("status", _STATUS_COMPLETED_LIST)
     )
     task_q = _apply_org(task_q, org_filter)
-    outstanding_Tasks = task_q.execute().count or 0
+    if visible_leader_ids is None:
+        outstanding_Tasks = task_q.execute().count or 0
+    else:
+        task_rows = _execute_all_pages(
+            lambda: _apply_org(
+                supabase.table("Tasks").select("_id, assignedfor, assigned_to_email")
+                .not_.in_("status", _STATUS_COMPLETED_LIST),
+                org_filter,
+            )
+        )
+        outstanding_Tasks = len(_filter_task_rows(task_rows, visible_leader_ids, org_filter))
 
     # ── Total people ────────────────────────────────────────────────────────
     ppl_q = supabase.table("People").select("_id", count="exact")
@@ -827,18 +877,43 @@ def sb_get_stats_overview(
         org_value = org_filter.get("Organization") 
         if org_value:
             ppl_q = ppl_q.eq("Organization", org_value)
-    total_people = ppl_q.execute().count or 0
+    if visible_leader_ids is None:
+        total_people = ppl_q.execute().count or 0
+    else:
+        total_people = sum(
+            str(person.get("_id") or "") in visible_leader_ids
+            for person in load_people_for_organization(org_filter)
+        )
 
     # ── Attendance in period via event_sessions ──────────────────────────────
     # session_date is a DATE column in Supabase (YYYY-MM-DD)
     sess_q = (
         supabase.table("event_sessions")
-        .select("checked_in_count, session_date")
+        .select("event_id, checked_in_count, session_date")
         .gte("session_date", start_date)
         .lte("session_date", end_date)
         .eq("status", "complete")
     )
-    sessions = sess_q.execute().data or []
+    if visible_leader_ids is None:
+        sessions = sess_q.execute().data or []
+    else:
+        event_rows = _execute_all_pages(
+            lambda: _apply_org_events(
+                supabase.table("events").select(
+                    "event_id, event_leader, event_leader_email, Organization"
+                ),
+                org_filter,
+            )
+        )
+        visible_event_ids = [
+            str(event.get("event_id"))
+            for event in _filter_event_rows(event_rows, visible_leader_ids, org_filter)
+            if event.get("event_id") is not None
+        ]
+        sessions = (
+            _execute_all_pages(lambda: sess_q.in_("event_id", visible_event_ids))
+            if visible_event_ids else []
+        )
     total_attendance = sum(int(s.get("checked_in_count") or 0) for s in sessions)
 
     # ── Previous period attendance for growth rate ──────────────────────────
@@ -848,12 +923,18 @@ def sb_get_stats_overview(
 
     prev_sess_q = (
         supabase.table("event_sessions")
-        .select("checked_in_count")
+        .select("event_id, checked_in_count")
         .gte("session_date", prev_start.date().isoformat())
         .lte("session_date", prev_end.date().isoformat())
         .eq("status", "complete")
     )
-    prev_sessions  = prev_sess_q.execute().data or []
+    if visible_leader_ids is None:
+        prev_sessions = prev_sess_q.execute().data or []
+    else:
+        prev_sessions = (
+            _execute_all_pages(lambda: prev_sess_q.in_("event_id", visible_event_ids))
+            if visible_event_ids else []
+        )
     prev_attendance = sum(int(s.get("checked_in_count") or 0) for s in prev_sessions)
 
     if prev_attendance > 0:
@@ -900,7 +981,10 @@ def sb_get_stats_overview(
 # 2.  /stats/outstanding-items
 # ---------------------------------------------------------------------------
 
-def sb_get_outstanding_items(org_filter: Optional[dict] = None) -> dict:
+def sb_get_outstanding_items(
+    org_filter: Optional[dict] = None,
+    visible_leader_ids: Optional[set[str]] = None,
+) -> dict:
     """
     Supabase replacement for GET /stats/outstanding-items.
     Returns cells and Tasks that are not yet complete.
@@ -909,14 +993,27 @@ def sb_get_outstanding_items(org_filter: Optional[dict] = None) -> dict:
     cell_q = (
         supabase.table("events")
         .select(
-            "event_id, event_name, event_leader, location, event_date, status"
+            "event_id, event_name, event_leader, event_leader_email, location, event_date, status"
         )
         .in_("event_type_name", _CELL_TYPE_VALUES)
         .not_.in_("status", ["Complete", "complete", "closed", "did_not_meet"])
         .limit(200)
     )
     cell_q = _apply_org_events(cell_q, org_filter)
-    raw_cells = cell_q.execute().data or []
+    if visible_leader_ids is None:
+        raw_cells = cell_q.execute().data or []
+    else:
+        raw_cells = _execute_all_pages(
+            lambda: _apply_org_events(
+                supabase.table("events").select(
+                    "event_id, event_name, event_leader, event_leader_email, location, event_date, status, Organization"
+                )
+                .in_("event_type_name", _CELL_TYPE_VALUES)
+                .not_.in_("status", ["Complete", "complete", "closed", "did_not_meet"]),
+                org_filter,
+            )
+        )
+        raw_cells = _filter_event_rows(raw_cells, visible_leader_ids, org_filter)[:200]
 
     cells_data = [
         {
@@ -940,7 +1037,19 @@ def sb_get_outstanding_items(org_filter: Optional[dict] = None) -> dict:
         .limit(300)
     )
     task_q = _apply_org(task_q, org_filter)
-    raw_Tasks = task_q.execute().data or []
+    if visible_leader_ids is None:
+        raw_Tasks = task_q.execute().data or []
+    else:
+        raw_Tasks = _execute_all_pages(
+            lambda: _apply_org(
+                supabase.table("Tasks").select(
+                    "_id, name, assignedfor, assigned_to_email, "
+                    "followup_date, status, taskType"
+                ).not_.in_("status", _STATUS_COMPLETED_LIST),
+                org_filter,
+            )
+        )
+        raw_Tasks = _filter_task_rows(raw_Tasks, visible_leader_ids, org_filter)[:300]
 
     Tasks_data = [
         {
@@ -967,6 +1076,7 @@ def sb_get_outstanding_items(org_filter: Optional[dict] = None) -> dict:
 def sb_get_dashboard_quick(
     period: str = "today",
     org_filter: Optional[dict] = None,
+    visible_leader_ids: Optional[set[str]] = None,
 ) -> dict:
     """
     Supabase replacement for GET /stats/dashboard-quick.
@@ -984,7 +1094,7 @@ def sb_get_dashboard_quick(
     period_Tasks_q = (
         supabase.table("Tasks")
         .select(
-            "_id, taskType, status, followup_date, completedAt, created_at"
+            "_id, taskType, status, followup_date, completedAt, created_at, assignedfor, assigned_to_email"
         )
         .or_(
             f"followup_date.gte.{start_iso},"
@@ -994,6 +1104,7 @@ def sb_get_dashboard_quick(
     )
     period_Tasks_q = _apply_org(period_Tasks_q, org_filter)
     period_Tasks_raw = period_Tasks_q.execute().data or []
+    period_Tasks_raw = _filter_task_rows(period_Tasks_raw, visible_leader_ids, org_filter)
 
     # Python-side filtering + counting — mirrors the MongoDB aggregation pipeline
     total_Tasks_in_period = 0
@@ -1061,12 +1172,24 @@ def sb_get_dashboard_quick(
     # ── Overall completed (all time, not excluded) ────────────────────────────
     total_comp_q = (
         supabase.table("Tasks")
-        .select("_id", count="exact")
+        .select("_id, taskType, status, assignedfor, assigned_to_email", count="exact")
         .in_("status", _STATUS_COMPLETED_LIST)
         .not_.in_("taskType", EXCLUDED_TASK_TYPES)
     )
     total_comp_q = _apply_org(total_comp_q, org_filter)
-    total_completed = total_comp_q.execute().count or 0
+    if visible_leader_ids is None:
+        total_completed = total_comp_q.execute().count or 0
+    else:
+        completed_rows = _execute_all_pages(
+            lambda: _apply_org(
+                supabase.table("Tasks").select(
+                    "_id, taskType, status, completedAt, assignedfor, assigned_to_email"
+                ).in_("status", _STATUS_COMPLETED_LIST).not_.in_("taskType", EXCLUDED_TASK_TYPES),
+                org_filter,
+            )
+        )
+        completed_rows = _filter_task_rows(completed_rows, visible_leader_ids, org_filter)
+        total_completed = len(completed_rows)
 
     # ── Consolidation-specific counts ─────────────────────────────────────────
     cons_total_q = (
@@ -1075,7 +1198,24 @@ def sb_get_dashboard_quick(
         .eq("taskType", "consolidation")
     )
     cons_total_q = _apply_org(cons_total_q, org_filter)
-    total_consolidation = cons_total_q.execute().count or 0
+    if visible_leader_ids is None:
+        total_consolidation = cons_total_q.execute().count or 0
+    else:
+        total_consolidation = sum(
+            str(task.get("taskType") or "").casefold() == "consolidation"
+            for task in _filter_task_rows(
+                _execute_all_pages(
+                    lambda: _apply_org(
+                        supabase.table("Tasks").select(
+                            "_id, taskType, status, assignedfor, assigned_to_email"
+                        ).eq("taskType", "consolidation"),
+                        org_filter,
+                    )
+                ),
+                visible_leader_ids,
+                org_filter,
+            )
+        )
 
     cons_done_q = (
         supabase.table("Tasks")
@@ -1084,7 +1224,14 @@ def sb_get_dashboard_quick(
         .in_("status", _STATUS_COMPLETED_LIST)
     )
     cons_done_q = _apply_org(cons_done_q, org_filter)
-    total_consolidation_completed = cons_done_q.execute().count or 0
+    if visible_leader_ids is None:
+        total_consolidation_completed = cons_done_q.execute().count or 0
+    else:
+        total_consolidation_completed = sum(
+            str(task.get("taskType") or "").casefold() == "consolidation"
+            and str(task.get("status") or "").casefold() in _STATUS_COMPLETED
+            for task in completed_rows
+        )
 
     cons_period_q = (
         supabase.table("Tasks")
@@ -1095,7 +1242,15 @@ def sb_get_dashboard_quick(
         .lte("completedAt", end_iso)
     )
     cons_period_q = _apply_org(cons_period_q, org_filter)
-    consolidation_completed_in_period = cons_period_q.execute().count or 0
+    if visible_leader_ids is None:
+        consolidation_completed_in_period = cons_period_q.execute().count or 0
+    else:
+        consolidation_completed_in_period = sum(
+            str(task.get("taskType") or "").casefold() == "consolidation"
+            and str(task.get("status") or "").casefold() in _STATUS_COMPLETED
+            and start_iso <= str(task.get("completedAt") or "") <= end_iso
+            for task in completed_rows
+        )
 
     # ── Overdue cells ──────────────────────────────────────────────────────────
     overdue_q = (
@@ -1106,7 +1261,20 @@ def sb_get_dashboard_quick(
         .not_.in_("status", ["Complete", "complete", "closed", "did_not_meet"])
     )
     overdue_q = _apply_org_events(overdue_q, org_filter)
-    overdue_cells = overdue_q.execute().count or 0
+    if visible_leader_ids is None:
+        overdue_cells = overdue_q.execute().count or 0
+    else:
+        overdue_events = _execute_all_pages(
+            lambda: _apply_org_events(
+                supabase.table("events").select(
+                    "event_id, event_leader, event_leader_email, Organization"
+                ).in_("event_type_name", _CELL_TYPE_VALUES)
+                .lte("event_date", end_iso)
+                .not_.in_("status", ["Complete", "complete", "closed", "did_not_meet"]),
+                org_filter,
+            )
+        )
+        overdue_cells = len(_filter_event_rows(overdue_events, visible_leader_ids, org_filter))
 
     return {
         "period": period,
@@ -1155,6 +1323,7 @@ def sb_get_dashboard_comprehensive(
     org_filter: Optional[dict] = None,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
+    visible_leader_ids: Optional[set[str]] = None,
 ) -> dict:
     """
     Supabase replacement for GET /stats/dashboard-comprehensive.
@@ -1169,19 +1338,29 @@ def sb_get_dashboard_comprehensive(
 
     # ── Overdue cells ─────────────────────────────────────────────────────────
    
-    cell_q = (
-    supabase.rpc(
-        "get_overdue_sessions",
-        {
-            "p_end_iso": overdue_end_date,
-            "p_cell_types": _CELL_TYPE_VALUES
-        }
-    )
-    .execute()
-)
-
-
-    overdue_cells_raw = cell_q.data
+    if visible_leader_ids is None:
+        cell_q = supabase.rpc(
+            "get_overdue_sessions",
+            {
+                "p_end_iso": overdue_end_date,
+                "p_cell_types": _CELL_TYPE_VALUES
+            }
+        ).execute()
+        overdue_cells_raw = cell_q.data
+    else:
+        overdue_cells_raw = _execute_all_pages(
+            lambda: _apply_org_events(
+                supabase.table("events").select(
+                    "event_id, event_name, event_type_name, event_leader, "
+                    "event_leader_email, location, event_date, status, Organization"
+                )
+                .in_("event_type_name", _CELL_TYPE_VALUES)
+                .lte("event_date", overdue_end_date)
+                .not_.in_("status", ["Complete", "complete", "closed", "did_not_meet"]),
+                org_filter,
+            )
+        )
+        overdue_cells_raw = _filter_event_rows(overdue_cells_raw, visible_leader_ids, org_filter)
 
     overdue_cells = [
         {
@@ -1217,6 +1396,7 @@ def sb_get_dashboard_comprehensive(
     )
     task_q = _apply_org(task_q, org_filter)
     all_Tasks_raw = task_q.execute().data or []
+    all_Tasks_raw = _filter_task_rows(all_Tasks_raw, visible_leader_ids, org_filter)
 
     # ── Group Tasks by assignedfor (mirrors MongoDB $group stage) ─────────────
     groups: dict[str, list[dict]] = defaultdict(list)
@@ -1320,7 +1500,7 @@ def sb_get_dashboard_comprehensive(
     while True:
         users_q = (
             supabase.table("Users")
-            .select("_id, email, name, surname, leader12, leader144, leader1728")
+            .select("_id, person_id, email, name, surname, leader12, leader144, leader1728")
         )
         if org_filter:
             org_value = org_filter.get("Organization")
@@ -1331,6 +1511,16 @@ def sb_get_dashboard_comprehensive(
         if len(page) < page_size:
             break
         offset += page_size
+
+    if visible_leader_ids is not None:
+        people = load_people_for_organization(org_filter)
+        users_raw = filter_rows_to_visible_people(
+            users_raw,
+            {str(person_id) for person_id in visible_leader_ids},
+            people,
+            person_id_keys=("person_id",),
+            identity_keys=("email",),
+        )
 
     user_map: dict[str, dict] = {}
     for u in users_raw:

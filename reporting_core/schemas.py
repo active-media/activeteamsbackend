@@ -108,6 +108,7 @@ class ReportRunRecord(BaseModel):
     params: dict[str, Any]
     payload: dict[str, Any]
     generated_by: str
+    scope_owner_person_id: str | None = None
     created_at: datetime | None = None
 
 
@@ -117,6 +118,7 @@ class ReportScheduleCreate(BaseModel):
     time: str
     format: Literal["pdf", "csv", "xlsx"]
     recipients: list[str]
+    scope_owner_person_id: str
     weekday: str | None = None
     day_of_month: int | None = None
 
@@ -127,6 +129,7 @@ class ReportScheduleUpdate(BaseModel):
     time: str | None = None
     format: Literal["pdf", "csv", "xlsx"] | None = None
     recipients: list[str] | None = None
+    scope_owner_person_id: str | None = None
     weekday: str | None = None
     day_of_month: int | None = None
     active: bool | None = None
@@ -147,3 +150,4 @@ class ReportScheduleRecord(BaseModel):
     report_link: str | None = None
     active: bool
     created_by: str | None = None
+    scope_owner_person_id: str | None = None

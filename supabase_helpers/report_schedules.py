@@ -74,6 +74,11 @@ def _validate_schedule_payload(payload: dict, partial: bool = False) -> None:
         if not recipients or not isinstance(recipients, list):
             raise ReportScheduleValidationError("recipients must be a non-empty list of email addresses")
 
+    if not partial or field_present("scope_owner_person_id"):
+        owner_id = payload.get("scope_owner_person_id")
+        if not isinstance(owner_id, str) or not owner_id.strip():
+            raise ReportScheduleValidationError("scope_owner_person_id is required")
+
 
 def compute_next_run(schedule: dict, after_utc: datetime) -> str:
     """
@@ -182,6 +187,7 @@ def create_report_schedule(payload: dict, organization: str, created_by: str) ->
         "time_of_day": payload["time"],  # 'HH:MM'
         "format": payload["format"],
         "recipients": payload["recipients"],
+        "scope_owner_person_id": payload["scope_owner_person_id"].strip(),
         "active": True,
         "created_by": created_by,
         "last_run_at": None,
@@ -205,9 +211,14 @@ def update_report_schedule(schedule_id: str, payload: dict, organization: str) -
     _validate_schedule_payload(payload, partial=True)
 
     update_fields = {}
-    for key in ("report_type", "frequency", "weekday", "day_of_month", "format", "recipients", "active"):
+    for key in (
+        "report_type", "frequency", "weekday", "day_of_month", "format",
+        "recipients", "scope_owner_person_id", "active",
+    ):
         if key in payload and payload[key] is not None:
             update_fields[key] = payload[key]
+    if "scope_owner_person_id" in update_fields:
+        update_fields["scope_owner_person_id"] = update_fields["scope_owner_person_id"].strip()
     if "time" in payload and payload["time"] is not None:
         update_fields["time_of_day"] = payload["time"]
 
