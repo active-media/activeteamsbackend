@@ -39,26 +39,15 @@ from collections import defaultdict
 from datetime import date
 from typing import Optional
 
+from reporting_core.scope import filter_rows_to_visible_people, load_people_for_organization
+
 logger = logging.getLogger(__name__)
-
-# ---------------------------------------------------------------------------
-# Leader rosters — used to split MEN / WOMEN sheets and to know which
-# per-leader sheets to generate. Adjust/extend as the org's leader roster
-# changes; matching is substring-based against events.event_leader.
-# ---------------------------------------------------------------------------
-MEN_LEADERS = [
-    "Gavin", "Esdras", "Gloire", "John-Luke", "Kenny", "Nash",
-    "Ryan", "Shane", "Thabo", "Vusi", "Yannis",
-]
-WOMEN_LEADERS = [
-    "Vicky", "Bernice", "Cynthia", "Denise", "Kayla", "Louange", "Glenda", "Sasha",
-]
-
 
 def _get_openpyxl():
     """Import openpyxl with a clear error if it isn't installed."""
     try:
         from openpyxl import Workbook
+
         from openpyxl.chart import LineChart, Reference
         from openpyxl.chart.series import SeriesLabel
         from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -72,14 +61,6 @@ def _get_openpyxl():
             "openpyxl is not installed. Add 'openpyxl>=3.1.0' to requirements.txt "
             "and redeploy."
         ) from e
-
-
-def _match_leader(full_event_leader_name: str, leader_key: str) -> bool:
-    """True if leader_key (e.g. 'Gavin') appears in the leader's stored name
-    (e.g. 'Ps Gavin Enslin')."""
-    if not full_event_leader_name:
-        return False
-    return leader_key.strip().lower() in full_event_leader_name.strip().lower()
 
 
 def _fmt_date(iso: str) -> str:
@@ -110,7 +91,43 @@ def _get_weekly_cells_data(
     """
     from supabase_helpers.supabase_connection import supabase as sb
 
-    events = sb.table("events").select("event_id, Organization, event_leader, event_name, is_school_cell, location").eq("is_school_cell", True).eq("running", True).execute().data or []
+    events_query = (
+        sb.table("events")
+        .select("event_id, Organization, event_leader, event_leader_email, event_name, is_school_cell, location")
+        .eq("is_school_cell", True)
+        .eq("running", True)
+    )
+    events = []
+    offset = 0
+    while True:
+        batch = events_query.range(offset, offset + 999).execute().data or []
+        events.extend(batch)
+        if len(batch) < 1000:
+            break
+        offset += 1000
+
+    org_value = (org_filter or {}).get("Organization") or (org_filter or {}).get("organization")
+    if org_value:
+        events = [
+            event for event in events
+            if str(event.get("Organization") or "").strip().casefold() == str(org_value).strip().casefold()
+        ]
+    if campus:
+        events = [
+            event for event in events
+            if str(event.get("location") or "").strip().casefold() == str(campus).strip().casefold()
+        ]
+    if visible_leader_ids is not None:
+        people = load_people_for_organization(org_filter)
+        events = filter_rows_to_visible_people(
+            events,
+            {str(person_id) for person_id in visible_leader_ids},
+            people,
+            person_id_keys=(),
+            identity_keys=("event_leader", "event_leader_email"),
+        )
+    if not events:
+        return []
     response = (
         sb.table("event_sessions")
         .select(
@@ -132,18 +149,15 @@ def _get_weekly_cells_data(
     else:
         logger.warning("[excel_export] No rows returned from event_sessions for this date range")
 
-    org_value = (org_filter or {}).get("Organization") or (org_filter or {}).get("organization")
-    org_value = org_value.strip().lower() if org_value else None
-
     rows: list[dict] = []
+    events_by_id = {str(event.get("event_id")): event for event in events}
     for row in raw_rows:
         if row.get("is_did_not_meet"):
             continue
 
-        for e in events:
-            if e["event_id"] == row.get("event_id"):
-                ev = e
-                break
+        ev = events_by_id.get(str(row.get("event_id") or ""))
+        if not ev:
+            continue
 
         rows.append({
             "session_date":     row.get("session_date"),
@@ -152,28 +166,9 @@ def _get_weekly_cells_data(
             "event_id":         row.get("event_id"),
             "event_name":       ev.get("event_name") or "Unnamed Cell",
             "event_leader":     ev.get("event_leader") or "Unassigned",
+            "event_leader_email": ev.get("event_leader_email") or "",
             "location":         ev.get("location"),
         })
-
-    if visible_leader_ids is not None:
-        people = sb.table("People").select("_id, Name, Surname, Email").execute().data or []
-        identities = set()
-        for person in people:
-            if str(person.get("_id") or "") not in visible_leader_ids:
-                continue
-            full_name = " ".join(
-                str(person.get(key) or "").strip()
-                for key in ("Name", "Surname")
-                if str(person.get(key) or "").strip()
-            )
-            if full_name:
-                identities.add(full_name.casefold())
-            if person.get("Email"):
-                identities.add(str(person["Email"]).casefold())
-        rows = [
-            row for row in rows
-            if any(identity in row["event_leader"].casefold() for identity in identities)
-        ]
 
     report_type = "School Cells" if school_cell else "Cells"
     logger.info("[excel_export] Rows after filtering to %s: %d", report_type, len(rows))
@@ -248,12 +243,52 @@ def _build_leader_matrix(rows: list[dict]) -> dict:
     return leaders
 
 
-def _gender_of(name: str) -> Optional[str]:
-    if any(_match_leader(name, k) for k in MEN_LEADERS):
-        return "men"
-    if any(_match_leader(name, k) for k in WOMEN_LEADERS):
-        return "women"
-    return None
+def _normalized_leader_name(value: str) -> str:
+    parts = str(value or "").strip().casefold().split()
+    if parts and parts[0].rstrip(".") in {"ps", "pastor", "rev", "reverend", "bishop", "apostle"}:
+        parts = parts[1:]
+    return " ".join(parts)
+
+
+def _leader_gender_index(rows: list[dict], org_filter: Optional[dict]) -> dict[str, str]:
+    people = load_people_for_organization(org_filter)
+    by_email: dict[str, set[str]] = defaultdict(set)
+    by_name: dict[str, set[str]] = defaultdict(set)
+    for person in people:
+        person_id = str(person.get("_id") or "")
+        if not person_id:
+            continue
+        email = str(person.get("Email") or person.get("email") or "").strip().casefold()
+        name = _normalized_leader_name(
+            f"{person.get('Name') or ''} {person.get('Surname') or ''}"
+        )
+        if email:
+            by_email[email].add(person_id)
+        if name:
+            by_name[name].add(person_id)
+
+    gender_by_id = {
+        str(person.get("_id")): str(person.get("Gender") or "").strip().casefold()
+        for person in people if person.get("_id")
+    }
+    gender_by_leader: dict[str, set[str]] = defaultdict(set)
+    for row in rows:
+        leader_name = str(row.get("event_leader") or "")
+        email = str(row.get("event_leader_email") or "").strip().casefold()
+        matches = by_email.get(email, set()) if email else set()
+        if not matches:
+            matches = by_name.get(_normalized_leader_name(leader_name), set())
+        if len(matches) == 1:
+            gender = gender_by_id.get(next(iter(matches)), "")
+            if gender.startswith("m"):
+                gender_by_leader[leader_name].add("men")
+            elif gender.startswith("f"):
+                gender_by_leader[leader_name].add("women")
+    return {
+        leader: next(iter(genders))
+        for leader, genders in gender_by_leader.items()
+        if len(genders) == 1
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -536,6 +571,7 @@ def build_cells_excel(
     overall_weekly = _build_overall_weekly(rows)
     leaders = _build_leader_matrix(rows)
     all_leader_names = sorted(leaders.keys())
+    leader_genders = _leader_gender_index(rows, org_filter)
 
     header_font = Font(color="FFFFFF", bold=True, name="Arial")
     header_fill = PatternFill(start_color="000000", end_color="000000", fill_type="solid")
@@ -562,7 +598,7 @@ def build_cells_excel(
     # -- MEN ------------------------------------------------------------------
     ws = new_breakdown_sheet("MEN")
     row_ptr = 2
-    for leader in [l for l in all_leader_names if _gender_of(l) == "men"]:
+    for leader in [l for l in all_leader_names if leader_genders.get(l) == "men"]:
         row_ptr, _, _ = _write_leader_block(
             ws, row_ptr, leader, leaders[leader], week_cols,
             label_font, data_align, indent_align,
@@ -571,36 +607,23 @@ def build_cells_excel(
     # -- WOMEN ------------------------------------------------------------------
     ws = new_breakdown_sheet("WOMEN")
     row_ptr = 2
-    for leader in [l for l in all_leader_names if _gender_of(l) == "women"]:
+    for leader in [l for l in all_leader_names if leader_genders.get(l) == "women"]:
         row_ptr, _, _ = _write_leader_block(
             ws, row_ptr, leader, leaders[leader], week_cols,
             label_font, data_align, indent_align,
         )
 
     # -- One sheet per named leader — chart ONLY, table hidden -----------------
-    for leader_key in MEN_LEADERS + WOMEN_LEADERS:
-        matched = next((l for l in all_leader_names if _match_leader(l, leader_key)), None)
-        ws = wb.create_sheet(title=leader_key[:31])
+    for leader_key in all_leader_names:
+        ws = wb.create_sheet(title=leader_key[:31] or "Leader")
         _write_header_row(ws, week_cols, header_font, header_fill, header_align, get_column_letter)
 
-        if not matched:
-            # No sessions matched this leader in the given date range.
-            # Show a clear message rather than a silently blank tab, and
-            # hide the (empty) header table underneath it.
-            _hide_table_rows(ws, 1, 1)
-            msg = ws.cell(
-                row=3, column=1,
-                value=f"No cell attendance data found for {leader_key} in this date range.",
-            )
-            msg.font = Font(italic=True, color="808080")
-            continue
-
         next_row, active_cells_row, totals_row = _write_leader_block(
-            ws, 2, matched, leaders[matched], week_cols,
+            ws, 2, leader_key, leaders[leader_key], week_cols,
             label_font, data_align, indent_align,
         )
         _add_leader_chart(
-            ws, matched, week_cols, anchor_row=next_row + 1,
+            ws, leader_key, week_cols, anchor_row=next_row + 1,
             active_cells_row=active_cells_row, totals_row=totals_row,
             LineChart=LineChart, Reference=Reference, SeriesLabel=SeriesLabel,
         )

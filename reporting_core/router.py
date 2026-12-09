@@ -524,7 +524,10 @@ def _history_organization(scope: ReportScope, requested_organization: str | None
 
 def _history_query(scope: ReportScope, organization: str):
     query = supabase_admin.table("report_runs").select("*")
-    return query.eq("org", organization)
+    query = query.eq("org", organization)
+    if scope.visible_leader_ids is not None and scope.scope_owner_person_id:
+        query = query.eq("scope_owner_person_id", scope.scope_owner_person_id)
+    return query
 
 
 @router.post(
@@ -553,6 +556,7 @@ async def generate_report(
         "params": params,
         "payload": payload,
         "generated_by": scope.user_id,
+        "scope_owner_person_id": scope.scope_owner_person_id,
     }
     try:
         result = await asyncio.to_thread(
@@ -575,6 +579,8 @@ async def get_reporting_history(
 ):
     try:
         org = _history_organization(scope, organization)
+        if scope.visible_leader_ids is not None and not scope.scope_owner_person_id:
+            return []
         result = await asyncio.to_thread(lambda: _history_query(scope, org).order("created_at", desc=True).limit(limit).execute())
         return result.data or []
     except HTTPException:
@@ -592,6 +598,8 @@ async def get_reporting_history_item(
 ):
     try:
         org = _history_organization(scope, organization)
+        if scope.visible_leader_ids is not None and not scope.scope_owner_person_id:
+            raise HTTPException(status_code=404, detail="Report run not found")
         query = _history_query(scope, org).eq("id", run_id).limit(1)
         result = await asyncio.to_thread(lambda: query.execute())
         row = (result.data or [None])[0]
