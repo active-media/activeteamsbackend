@@ -54,8 +54,7 @@ from auth.models import (
     UserCreater,
     UserList,
 )
-from auth.utils import get_current_user
-from passlib.context import CryptContext
+from auth.utils import get_current_user, hash_password
 from supabase_helpers.supabase_client import supabase_admin as supabase
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -107,8 +106,6 @@ ROLE_HIERARCHY = {
     "admin": 5,
     "supreme_admin": 6,
 }
-
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 # Default org_id used for event types when the org slug is not available.
 DEFAULT_ORG_ID = "69c63afc4c3e2fdfc5a4840d"
@@ -947,7 +944,7 @@ async def create_user(user_data: UserCreater, current_user: dict = Depends(get_c
             "name": user_data.name,
             "surname": user_data.surname,
             "email": email,
-            "password": pwd_context.hash(user_data.password),
+            "password": hash_password(user_data.password),
             "phone_number": user_data.phone_number,
             "date_of_birth": user_data.date_of_birth.isoformat() if user_data.date_of_birth else None,
             "home_address": user_data.address,
