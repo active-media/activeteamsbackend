@@ -134,6 +134,151 @@ def get_user_id(current_user: dict) -> str:
     return str(current_user.get("id") or current_user.get("_id") or "")
 
 
+def _clean_person_ref(value) -> str:
+    """Normalise a People id that may be wrapped as {'$oid': '...'}."""
+    if value is None:
+        return ""
+    ref = str(value).strip()
+    if not ref or ref.lower() in ("none", "null"):
+        return ""
+    oid_match = re.search(r'\$oid"?\s*:\s*"([0-9a-fA-F]{24})"', ref)
+    return oid_match.group(1) if oid_match else ref
+
+
+def resolve_inviter_leader_fields(
+    invited_by: Optional[str],
+    org_id: Optional[str] = None,
+    organization: Optional[str] = None,
+) -> Optional[dict]:
+    """
+    Derive a new user's leader fields from their inviter (invitedBy).
+
+    The hierarchy is root-first: [LeaderPath[0], LeaderPath[1], ..., inviter].
+    Returns leader12/leader144/leader1728 (names) plus LeaderPath[0..2]
+    (People ids), or None when the inviter cannot be found.
+    """
+    ref = _clean_person_ref(invited_by)
+    if not ref:
+        return None
+
+    inviter = None
+    try:
+        # 1. invitedBy holds a People id
+        for col in ("_id", "person_id"):
+            res = supabase.table("People").select("*").eq(col, ref).limit(1).execute()
+            if res.data:
+                inviter = res.data[0]
+                break
+
+        # 2. invitedBy is an email address
+        if inviter is None:
+            res = (
+                supabase.table("People")
+                .select("*")
+                .ilike("Email", ref)
+                .limit(1)
+                .execute()
+            )
+            if res.data:
+                inviter = res.data[0]
+
+        # 3. invitedBy is a full name ("Name Surname") or first name
+        if inviter is None:
+            tokens = ref.split()
+            first_name = tokens[0] if tokens else ""
+            last_name = " ".join(tokens[1:]) if len(tokens) > 1 else ""
+            if first_name:
+                query = supabase.table("People").select("*").ilike("Name", first_name)
+                if last_name:
+                    query = query.ilike("Surname", last_name)
+                if org_id:
+                    query = query.eq("org_id", org_id)
+                elif organization:
+                    query = query.ilike("Organization", organization)
+                res = query.limit(1).execute()
+                if res.data:
+                    inviter = res.data[0]
+                elif org_id and organization:
+                    res = (
+                        supabase.table("People")
+                        .select("*")
+                        .ilike("Name", first_name)
+                        .ilike("Surname", last_name)
+                        .ilike("Organization", organization)
+                        .limit(1)
+                        .execute()
+                    )
+                    if res.data:
+                        inviter = res.data[0]
+    except Exception as e:
+        print(f"Inviter lookup failed for '{invited_by}': {e}")
+        return None
+
+    if not inviter:
+        return None
+
+    # Inviter's ancestors (root-first), then the inviter themselves.
+    inviter_path = []
+    for idx in range(4):
+        pid = _clean_person_ref(inviter.get(f"LeaderPath[{idx}]"))
+        if pid:
+            inviter_path.append(pid)
+
+    inviter_ref = _clean_person_ref(inviter.get("_id")) or _clean_person_ref(
+        inviter.get("person_id")
+    )
+    leader_path = []
+    for pid in inviter_path + ([inviter_ref] if inviter_ref else []):
+        if pid and pid not in leader_path:
+            leader_path.append(pid)
+
+    # Leader @N display names (index 0 = Leader @1, 3 = Leader @1728).
+    leader_names = ["", "", "", ""]
+    inviter_full_name = (
+        f"{inviter.get('Name', '')} {inviter.get('Surname', '')}".strip()
+    )
+    for idx, field in enumerate(
+        ("Leader @1", "Leader @12", "Leader @144", "Leader @1728")
+    ):
+        if idx < len(inviter_path):
+            leader_names[idx] = (inviter.get(field) or "").strip()
+    if len(inviter_path) < len(leader_names):
+        leader_names[len(inviter_path)] = inviter_full_name
+
+    # Prefer freshly resolved names from the People table when available.
+    if leader_path:
+        try:
+            leader_rows = (
+                supabase.table("People")
+                .select("_id, Name, Surname")
+                .in_("_id", leader_path)
+                .execute()
+                .data
+                or []
+            )
+            names_by_id = {
+                _clean_person_ref(row.get("_id")): (
+                    f"{row.get('Name', '')} {row.get('Surname', '')}".strip()
+                )
+                for row in leader_rows
+            }
+            for idx, pid in enumerate(leader_path[: len(leader_names)]):
+                resolved_name = names_by_id.get(pid)
+                if resolved_name:
+                    leader_names[idx] = resolved_name
+        except Exception as e:
+            print(f"Leader name lookup failed: {e}")
+
+    return {
+        "leader12": leader_names[1],
+        "leader144": leader_names[2],
+        "leader1728": leader_names[3],
+        "LeaderPath[0]": leader_path[0] if len(leader_path) > 0 else "",
+        "LeaderPath[1]": leader_path[1] if len(leader_path) > 1 else "",
+        "LeaderPath[2]": leader_path[2] if len(leader_path) > 2 else "",
+    }
+
+
 async def invalidate_organizations_cache():
     """Best-effort invalidation of main.py's in-memory organizations_cache."""
     try:
@@ -921,6 +1066,29 @@ async def create_user(user_data: UserCreater, current_user: dict = Depends(get_c
         except Exception as e:
             print(f"Could not resolve person id for {email}: {e}")
 
+        # ── Leader chain derived from the inviter (invitedBy) ───────────────
+        derived_leaders = resolve_inviter_leader_fields(
+            user_data.invitedBy,
+            org_id=org_id or current_user.get("org_id"),
+            organization=org_name,
+        )
+
+        if derived_leaders:
+            leader12 = derived_leaders["leader12"]
+            leader144 = derived_leaders["leader144"]
+            leader1728 = derived_leaders["leader1728"]
+            leader_path_0 = derived_leaders["LeaderPath[0]"]
+            leader_path_1 = derived_leaders["LeaderPath[1]"]
+            leader_path_2 = derived_leaders["LeaderPath[2]"]
+        else:
+            # No inviter resolved — keep any explicit values the client sent.
+            leader12 = user_data.leader12 or ""
+            leader144 = user_data.leader144 or ""
+            leader1728 = user_data.leader1728 or ""
+            leader_path_0 = ""
+            leader_path_1 = ""
+            leader_path_2 = ""
+
         try:
             auth_result = supabase.auth.admin.create_user(
                 {
@@ -940,7 +1108,6 @@ async def create_user(user_data: UserCreater, current_user: dict = Depends(get_c
 
         user_doc = {
             "_id": str(uuid.uuid4()),
-            "supabase_uuid": auth_uuid,
             "name": user_data.name,
             "surname": user_data.surname,
             "email": email,
@@ -950,9 +1117,12 @@ async def create_user(user_data: UserCreater, current_user: dict = Depends(get_c
             "home_address": user_data.address,
             "gender": user_data.gender,
             "invited_by": user_data.invitedBy,
-            "leader12": user_data.leader12,
-            "leader144": user_data.leader144,
-            "leader1728": user_data.leader1728,
+            "leader12": leader12,
+            "leader144": leader144,
+            "leader1728": leader1728,
+            "LeaderPath[0]": leader_path_0,
+            "LeaderPath[1]": leader_path_1,
+            "LeaderPath[2]": leader_path_2,
             "stage": user_data.stage or "Win",
             "role": role,
             "Organization": org_name,
