@@ -89,7 +89,7 @@ def _get_weekly_cells_data(
     then filter down to the requested cell type (and the caller's org, if
     any) in Python — never via SDK filters on joined `events` columns.
     """
-    from supabase_helpers.supabase_connection import supabase as sb
+    from supabase_helpers.supabase_connection import supabase_admin as sb
 
     events_query = (
         sb.table("events")

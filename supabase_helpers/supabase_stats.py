@@ -40,14 +40,22 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 import logging
 import re
+import time
 from zoneinfo import ZoneInfo
 from typing import Optional
 
 from reporting_core.scope import filter_rows_to_visible_people, load_people_for_organization
-from supabase_helpers.supabase_connection import supabase
+from supabase_helpers.supabase_connection import supabase_admin as supabase
 from supabase_helpers.weekly_buckets import build_week_buckets
 
 logger = logging.getLogger(__name__)
+
+_EVENTS_CACHE_TTL_SECONDS = 300
+_events_cache: dict[str, tuple[float, list[dict]]] = {}
+
+
+def clear_reporting_events_cache() -> None:
+    _events_cache.clear()
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -556,7 +564,14 @@ def sb_get_reporting_dashboard(
             period, start, end, [], [], [], 0, []
         ) | {"new_visitors": 0}
 
-    events = _execute_all_pages(event_query)
+    org_key = str((org_filter or {}).get("Organization") or (org_filter or {}).get("org_id") or "")
+    cache_key = f"events::{org_key}"
+    cached = _events_cache.get(cache_key)
+    if cached and (time.monotonic() - cached[0]) < _EVENTS_CACHE_TTL_SECONDS:
+        events = list(cached[1])
+    else:
+        events = _execute_all_pages(event_query)
+        _events_cache[cache_key] = (time.monotonic(), list(events))
     if visible_leader_ids is not None:
         events = _filter_event_rows(events, visible_leader_ids, org_filter)
     campus_ids = sorted({str(event["campus_id"]) for event in events if event.get("campus_id") is not None})

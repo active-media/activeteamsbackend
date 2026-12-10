@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 import logging
+import re
 import time
 from typing import Any
 
@@ -14,9 +15,17 @@ from supabase_helpers.supabase_connection import supabase_admin
 
 logger = logging.getLogger(__name__)
 
-_PEOPLE_CACHE_TTL_SECONDS = 30
+_PEOPLE_CACHE_TTL_SECONDS = 300
+_SCOPE_CACHE_TTL_SECONDS = 300
 _people_cache: dict[str, tuple[float, list[dict]]] = {}
-_PEOPLE_SELECT = "_id,person_id,Email,email,Name,Surname,Gender,gender,LeaderId,LeaderPath,LeaderPath[0],LeaderPath[1],LeaderPath[2],LeaderPath[3],LeaderPath[4],LeaderPath[5],LeaderPath[6],LeaderPath[7],Organization,organization"
+_scope_cache: dict[str, tuple[float, ReportScope]] = {}
+
+
+def clear_reporting_scope_cache() -> None:
+    _people_cache.clear()
+    _scope_cache.clear()
+# Use "*" for schema compatibility across deployments; results are cached.
+_PEOPLE_SELECT = "*"
 
 
 @dataclass(frozen=True)
@@ -44,6 +53,24 @@ def _normal_person_name(value: Any) -> str:
     return " ".join(parts)
 
 
+def _unwrap_oid(value: Any) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    # Handles {"$oid":"..."} and ObjectId("...") style strings.
+    m = re.search(r'[0-9a-fA-F]{24}', text)
+    if m and ('oid' in text.lower() or 'objectid' in text.lower()):
+        return m.group(0)
+    return text
+
+
+def _id_refs(value: Any) -> set[str]:
+    raw = str(value or "").strip()
+    unwrapped = _unwrap_oid(value)
+    refs = {v for v in (raw, unwrapped) if v}
+    return refs
+
+
 def _is_true(value: Any) -> bool:
     return value is True or _normal(value) in {"1", "true", "yes"}
 
@@ -59,42 +86,104 @@ def _find_root(current_user: dict, people: list[dict]) -> dict | None:
     return matches[0] if len(matches) == 1 else None
 
 
+def _fetch_root_person_record(org_filter: dict | None, current_user: dict) -> dict | None:
+    organization = (org_filter or {}).get("Organization")
+    email = str(current_user.get("email") or "").strip()
+    if not organization or not email:
+        return None
+    try:
+        rows = (
+            supabase_admin.table("People")
+            .select("*")
+            .eq("Organization", organization)
+            .ilike("Email", email)
+            .limit(10)
+            .execute()
+            .data or []
+        )
+    except Exception:
+        return None
+    matches = [p for p in rows if _normal(p.get("Email") or p.get("email")) == _normal(email)]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _fetch_visible_people_for_leader(org_filter: dict | None, current_user: dict) -> list[dict] | None:
+    """Fast path: load root + descendants from DB using LeaderPath, not full org."""
+    organization = (org_filter or {}).get("Organization")
+    root = _fetch_root_person_record(org_filter, current_user)
+    if not root or not organization:
+        return None
+
+    root_id = str(root.get("_id") or "").strip()
+    if not root_id:
+        return None
+
+    refs = {root_id}
+    person_id = str(root.get("person_id") or "").strip()
+    if person_id:
+        refs.add(person_id)
+
+    people_by_id: dict[str, dict] = {root_id: root}
+    try:
+        for ref in refs:
+            offset, page = 0, 1000
+            while True:
+                batch = (
+                    supabase_admin.table("People")
+                    .select("*")
+                    .eq("Organization", organization)
+                    .contains("LeaderPath", [ref])
+                    .range(offset, offset + page - 1)
+                    .execute()
+                    .data or []
+                )
+                for person in batch:
+                    pid = str(person.get("_id") or "").strip()
+                    if pid:
+                        people_by_id[pid] = person
+                if len(batch) < page:
+                    break
+                offset += page
+    except Exception:
+        # LeaderPath may not be queryable/populated in this schema; caller falls back.
+        logger.info("LeaderPath descendant query unavailable; falling back to full people scan", exc_info=True)
+        return None
+
+    return list(people_by_id.values())
+
+
 def _leader_path(person: dict) -> set[str]:
+    values: set[str] = set()
     path = person.get("LeaderPath")
     if isinstance(path, (list, tuple, set)):
-        values = {str(value).strip() for value in path if str(value or "").strip()}
-    else:
-        values = set()
+        for value in path:
+            values.update(_id_refs(value))
     # Supabase's existing schema stores the legacy path as flattened columns.
-    values.update(
-        str(person.get(f"LeaderPath[{index}]") or "").strip()
-        for index in range(8)
-        if str(person.get(f"LeaderPath[{index}]") or "").strip()
-    )
-    return values
+    for index in range(8):
+        values.update(_id_refs(person.get(f"LeaderPath[{index}]")))
+    return {v for v in values if v}
 
 
 def visible_person_ids(root_id: str, people: list[dict]) -> set[str]:
     """Return a person and descendants whose root-first LeaderPath contains them."""
     root_id = str(root_id or "").strip()
-    if not root_id or not any(str(person.get("_id") or "").strip() == root_id for person in people):
+    root_refs = _id_refs(root_id)
+    if not root_id:
         return set()
     root = next(
-        (person for person in people if str(person.get("_id") or "").strip() == root_id),
+        (person for person in people if _id_refs(person.get("_id")) & root_refs),
         None,
     )
     if not root:
         return set()
-    root_refs = {root_id}
-    if root.get("person_id"):
-        root_refs.add(str(root["person_id"]).strip())
+    root_id = str(root.get("_id") or "").strip()
+    root_refs = _id_refs(root_id) | _id_refs(root.get("person_id"))
     visible = set()
     for person in people:
         person_id = str(person.get("_id") or "").strip()
-        if person_id and (
-            person_id == root_id
-            or root_refs.intersection(_leader_path(person))
-        ):
+        if not person_id:
+            continue
+        if (_id_refs(person_id) & root_refs) or (root_refs.intersection(_leader_path(person))):
             visible.add(person_id)
     return visible
 
@@ -118,17 +207,14 @@ def filter_rows_to_visible_people(
         person_id = str(person.get("_id") or "").strip()
         if not person_id:
             continue
-        person_reference_ids.setdefault(person_id, set()).add(person_id)
-        if person.get("person_id"):
-            person_reference_ids.setdefault(str(person["person_id"]).strip(), set()).add(person_id)
+        for ref in _id_refs(person_id) | _id_refs(person.get("person_id")):
+            person_reference_ids.setdefault(ref, set()).add(person_id)
         full_name = " ".join(
             str(person.get(key) or "").strip()
             for key in ("Name", "Surname")
             if str(person.get(key) or "").strip()
         )
         identities = (
-            person_id,
-            person.get("person_id"),
             person.get("Email") or person.get("email"),
             full_name,
             _normal_person_name(full_name),
@@ -138,15 +224,27 @@ def filter_rows_to_visible_people(
             if normalized:
                 identity_ids.setdefault(normalized, set()).add(person_id)
 
+    visible_refs = set()
+    for vid in (visible_ids or set()):
+        visible_refs.update(_id_refs(vid))
+
+    def _matches_visible(matching_ids: set[str]) -> bool:
+        if len(matching_ids) != 1:
+            return False
+        pid = next(iter(matching_ids))
+        return bool(_id_refs(pid) & visible_refs)
+
     def is_visible(row: dict) -> bool:
         has_person_id = False
         for key in person_id_keys:
-            value = str(row.get(key) or "").strip()
-            if not value:
+            refs = _id_refs(row.get(key))
+            if not refs:
                 continue
             has_person_id = True
-            matching_ids = person_reference_ids.get(value, set())
-            if len(matching_ids) == 1 and next(iter(matching_ids)) in visible_ids:
+            matching_ids: set[str] = set()
+            for value in refs:
+                matching_ids.update(person_reference_ids.get(value, set()))
+            if _matches_visible(matching_ids):
                 return True
         if has_person_id:
             return False
@@ -155,7 +253,7 @@ def filter_rows_to_visible_people(
             matching_ids = identity_ids.get(normalized, set())
             if not matching_ids:
                 matching_ids = identity_ids.get(_normal_person_name(row.get(key)), set())
-            if len(matching_ids) == 1 and next(iter(matching_ids)) in visible_ids:
+            if _matches_visible(matching_ids):
                 return True
         return False
 
@@ -169,24 +267,35 @@ def downline_ids(leader_id: str, people: list[dict], direct_only: bool = False) 
     drill-down can never disagree with the scope rules. Returns an empty set
     if the leader is not among `people`.
     """
-    wanted = str(leader_id or "")
-    root = next((p for p in people if wanted and str(p.get("_id") or "") == wanted), None)
+    wanted = str(leader_id or "").strip()
+    wanted_refs = _id_refs(wanted)
+    root = next((p for p in people if wanted and (_id_refs(p.get("_id")) & wanted_refs)), None)
     if not root:
         return set()
+    root_id = str(root.get("_id") or "").strip()
     if direct_only:
-        root_refs = {wanted}
-        if root.get("person_id"):
-            root_refs.add(str(root["person_id"]).strip())
-        return {wanted} | {
-            str(p.get("_id")) for p in people
-            if p.get("_id") and str(p.get("LeaderId") or "").strip() in root_refs
-        }
-    return visible_person_ids(wanted, people)
+        root_refs = _id_refs(root_id) | _id_refs(root.get("person_id"))
+        out = {root_id} if root_id else set()
+        for p in people:
+            pid = str(p.get("_id") or "").strip()
+            if not pid:
+                continue
+            leader_ref = _id_refs(p.get("LeaderId")) | _id_refs(p.get("leader_id"))
+            if leader_ref & root_refs:
+                out.add(pid)
+        return out
+    return visible_person_ids(root_id, people)
 
 
 def ensure_visible(scope: "ReportScope", leader_id: str) -> None:
     """403 unless the caller may see this leader. Admins/super admins see their whole org."""
-    if scope.visible_leader_ids is not None and str(leader_id) not in scope.visible_leader_ids:
+    if scope.visible_leader_ids is None:
+        return
+    target_refs = _id_refs(leader_id)
+    visible_refs = set()
+    for vid in scope.visible_leader_ids:
+        visible_refs.update(_id_refs(vid))
+    if not (target_refs & visible_refs):
         raise HTTPException(status_code=403, detail="You do not have access to this leader")
 
 
@@ -231,17 +340,25 @@ def load_people_for_organization(
         if cached and (time.monotonic() - cached[0]) < _PEOPLE_CACHE_TTL_SECONDS:
             return list(cached[1])
 
-    people: list[dict] = []
-    offset, page = 0, 1000
-    while True:
-        query = supabase_admin.table("People").select(columns)
-        if organization:
-            query = query.eq("Organization", (org_filter or {}).get("Organization"))
-        batch = query.range(offset, offset + page - 1).execute().data or []
-        people.extend(batch)
-        if len(batch) < page:
-            break
-        offset += page
+    try:
+        people: list[dict] = []
+        offset, page = 0, 1000
+        while True:
+            query = supabase_admin.table("People").select(columns)
+            if organization:
+                query = query.eq("Organization", (org_filter or {}).get("Organization"))
+            batch = query.range(offset, offset + page - 1).execute().data or []
+            people.extend(batch)
+            if len(batch) < page:
+                break
+            offset += page
+    except Exception:
+        # Some deployments have different People column names; fall back safely.
+        if columns != "*":
+            logger.warning("People scoped select failed; retrying with select('*')", exc_info=True)
+            return load_people_for_organization(org_filter, columns="*", use_cache=use_cache)
+        raise
+
     if not organization:
         return people
     filtered = [
@@ -267,16 +384,53 @@ def _cache_people(org_filter: dict | None, people: list[dict]) -> list[dict]:
     return people
 
 
+def _scope_cache_key(current_user: dict) -> str:
+    return "|".join([
+        _normal(current_user.get("user_id") or current_user.get("_id") or current_user.get("id")),
+        _normal(current_user.get("email")),
+        _normal_role(current_user.get("role")),
+        _normal(current_user.get("Organization") or current_user.get("organization")),
+        "1" if _is_true(current_user.get("is_supreme_admin")) else "0",
+    ])
+
+
 async def get_report_scope(
     current_user: dict = Depends(get_current_user),
 ) -> ReportScope:
+    key = _scope_cache_key(current_user)
+    cached = _scope_cache.get(key)
+    if cached and (time.monotonic() - cached[0]) < _SCOPE_CACHE_TTL_SECONDS:
+        return cached[1]
+
     preliminary = build_report_scope(current_user)
     if preliminary.is_super or preliminary.role.casefold() == "admin":
+        _scope_cache[key] = (time.monotonic(), preliminary)
         return preliminary
 
     try:
         people = await asyncio.to_thread(load_people_for_organization, preliminary.org_filter or {})
-        return build_report_scope(current_user, people)
+        scope = build_report_scope(current_user, people)
+
+        # Safety fallback: if root wasn't found in the people list but we can resolve the
+        # leader record directly by email, include at least that leader's own record.
+        if scope.visible_leader_ids is not None and not scope.visible_leader_ids:
+            root = await asyncio.to_thread(_fetch_root_person_record, preliminary.org_filter or {}, current_user)
+            if root:
+                root_id = str(root.get("_id") or "").strip()
+                if root_id:
+                    # Try to compute downline from loaded people using this root.
+                    merged = people
+                    if not any(_id_refs(p.get("_id")) & _id_refs(root_id) for p in people):
+                        merged = people + [root]
+                    ids = visible_person_ids(root_id, merged)
+                    if not ids:
+                        ids = {root_id}
+                    scope = ReportScope(scope.org_filter, False, scope.role, scope.user_id, ids, root_id)
+
+        # Don't cache suspicious empty leader scopes.
+        if not (scope.visible_leader_ids is not None and len(scope.visible_leader_ids) == 0):
+            _scope_cache[key] = (time.monotonic(), scope)
+        return scope
     except HTTPException:
         raise
     except Exception as exc:
@@ -286,26 +440,14 @@ async def get_report_scope(
 
 def load_scope_people(scope: ReportScope) -> list[dict]:
     """All People rows the caller's organization covers (paginated past Supabase's 1000-row cap)."""
-    return load_people_for_organization(scope.org_filter)
-    offset, page = 0, 1000
-    while True:
-        batch = (
-            supabase_admin.table("People").select("*").order("_id")
-            .range(offset, offset + page - 1).execute().data or []
-        )
-        people.extend(batch)
-        if len(batch) < page:
-            break
-        offset += page
-    if scope.org_filter:
-        organization = _normal(scope.org_filter.get("Organization"))
-        people = [
-            p for p in people
-            if _normal(p.get("Organization") or p.get("organization")) == organization
-        ]
+    people = load_people_for_organization(scope.org_filter)
     if scope.visible_leader_ids is not None:
+        # Compare on normalized/unwrapped IDs so Mongo ObjectId-shaped values still match.
+        visible_refs = set()
+        for vid in scope.visible_leader_ids:
+            visible_refs.update(_id_refs(vid))
         people = [
             person for person in people
-            if str(person.get("_id") or "") in scope.visible_leader_ids
+            if _id_refs(person.get("_id")) & visible_refs
         ]
     return people
