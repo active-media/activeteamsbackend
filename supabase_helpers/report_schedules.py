@@ -9,6 +9,7 @@ tables is used (there are none for this table), so this module doesn't
 need the post-fetch-filter workaround described in technical-notes.
 """
 
+import calendar
 from datetime import datetime, timezone, timedelta
 from typing import Optional
 
@@ -73,13 +74,6 @@ def _validate_schedule_payload(payload: dict, partial: bool = False) -> None:
         recipients = payload.get("recipients")
         if not recipients or not isinstance(recipients, list):
             raise ReportScheduleValidationError("recipients must be a non-empty list of email addresses")
-import calendar
-UTC = timezone.utc
-SAST = timezone(timedelta(hours=2))  # South Africa has no DST
-
-DOW_MAP = {"monday": 0, "tuesday": 1, "wednesday": 2, "thursday": 3,
-           "friday": 4, "saturday": 5, "sunday": 6}
-
     if not partial or field_present("scope_owner_person_id"):
         owner_id = payload.get("scope_owner_person_id")
         if not isinstance(owner_id, str) or not owner_id.strip():
@@ -95,6 +89,8 @@ def _parse_time(time_str: str) -> tuple[int, int]:
     if not (0 <= hour <= 23 and 0 <= minute <= 59):
         return 0, 0
     return hour, minute
+
+
 def compute_next_run(schedule: dict, after_utc: datetime) -> str:
     if after_utc.tzinfo is None:
         after_utc = after_utc.replace(tzinfo=UTC)

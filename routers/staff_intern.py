@@ -126,12 +126,11 @@ async def _get_available_services(week_id: str) -> Dict[str, List[dict]]:
     
     services: Dict[str, List[dict]] = {}
     for service, date in [("friday", friday_date), ("sunday", sunday_date)]:
-        # Query event_sessions for this date, filtering by recurring_day/recurring_days
+        # Query event_sessions for this date.
         res = (
             supabase.table("event_sessions")
             .select("session_id, event_id, session_date, status, event_name")
             .eq("session_date", date.isoformat())
-            # .or_(f"recurring_day.ilike.%{service}%,recurring_days.ilike.%{service}%")
             .execute()
         )
         services[service] = res.data or []
@@ -141,22 +140,21 @@ async def _get_available_services(week_id: str) -> Dict[str, List[dict]]:
 
 async def _get_session_id(service: str, week_id: str) -> Optional[str]:
     """Get the session_id from event_session table based on service and week.
-    
+
     Determines the session_id based on the service chosen (friday/sunday)
     and the session_date in the event_session table for that week.
     """
     date = service_date(week_id, service)
     supabase = get_supabase()
-    
+
     res = (
         supabase.table("event_sessions")
         .select("session_id")
         .eq("session_date", date.isoformat())
-        .or_(f"recurring_day.ilike.%{service}%,recurring_days.ilike.%{service}%")
         .limit(1)
         .execute()
     )
-    
+
     data = res.data or []
     if data:
         return data[0].get("session_id")
@@ -248,9 +246,8 @@ async def _match_service_event(service: str, target_date: date) -> Optional[Dict
         res = (
             get_supabase_admin()
             .table("events")
-            .select("_id,UUID,Event Name,eventName,recurring_day,recurring_days,eventTypeName,isGlobal")
-            .or_(f"recurring_day.ilike.%{service}%,recurring_days.ilike.%{service}%")
-            .limit(25)
+            .select("_id,UUID,Event Name,eventName,eventTypeName,isGlobal")
+            .limit(50)
             .execute()
         )
         docs = res.data or []
