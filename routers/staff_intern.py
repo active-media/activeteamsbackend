@@ -13,6 +13,7 @@ Access is restricted to ``admin`` and ``leader@12`` (plus supreme admin).
 import re
 from datetime import datetime, date, time, timedelta
 from typing import Optional, Dict, Any, List
+from uuid import UUID
 
 import pytz
 from fastapi import APIRouter, Depends, HTTPException, Query, Body
@@ -106,6 +107,100 @@ def _require_service(service: str) -> str:
     if service not in SERVICES:
         raise HTTPException(status_code=400, detail="service must be one of: friday, sunday")
     return service
+
+
+async def _get_available_services(week_id: str) -> Dict[str, List[dict]]:
+    """Determine which services (friday/sunday) are occurring in the given week
+    by checking the event_session table's session_date.
+    
+    Returns a dict mapping service name to list of event_sessions for that service.
+    """
+    now = datetime.now(SAST)
+    start_of_week = parse_week_identifier(week_id)
+    
+    # Get Friday and Sunday dates for this week
+    friday_date = service_date(week_id, "friday")
+    sunday_date = service_date(week_id, "sunday")
+    
+    supabase = get_supabase()
+    
+    services: Dict[str, List[dict]] = {}
+    for service, date in [("friday", friday_date), ("sunday", sunday_date)]:
+        # Query event_sessions for this date, filtering by recurring_day/recurring_days
+        res = (
+            supabase.table("event_sessions")
+            .select("session_id, event_id, session_date, status, event_name")
+            .eq("session_date", date.isoformat())
+            # .or_(f"recurring_day.ilike.%{service}%,recurring_days.ilike.%{service}%")
+            .execute()
+        )
+        services[service] = res.data or []
+    
+    return services
+
+
+async def _get_session_id(service: str, week_id: str) -> Optional[str]:
+    """Get the session_id from event_session table based on service and week.
+    
+    Determines the session_id based on the service chosen (friday/sunday)
+    and the session_date in the event_session table for that week.
+    """
+    date = service_date(week_id, service)
+    supabase = get_supabase()
+    
+    res = (
+        supabase.table("event_sessions")
+        .select("session_id")
+        .eq("session_date", date.isoformat())
+        .or_(f"recurring_day.ilike.%{service}%,recurring_days.ilike.%{service}%")
+        .limit(1)
+        .execute()
+    )
+    
+    data = res.data or []
+    if data:
+        return data[0].get("session_id")
+    return None
+
+
+async def _get_actuals_by_names_and_session(
+    names: List[str], session_id: str
+) -> Dict[str, int]:
+    """Get actual attendance counts for the supplied names in a session.
+    
+    This function queries the service_targets table (or event_session data)
+    to get the actual attendance counts for the specified people and session.
+    
+    Args:
+        names: List of staff/intern names
+        session_id: The session_id from event_session table
+        
+    Returns:
+        Dict mapping name to actual attendance count
+    """
+    supabase = get_supabase()
+    
+    try:
+        res = (
+            supabase.rpc("get_service_actuals", {
+                "p_names": names,
+                "p_session_id": session_id,
+            })
+            .execute()
+        )
+        print("get_service_actuals result: HERE>>>>>>>>>>>>>>>>>>", res.data)
+        result: Dict[str, int] = {}
+        for row in res.data or []:
+            name = row.get("name") or ""
+            actual = row.get("total") or 0
+            result[name] = actual
+        
+        return result
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail="Failed to retrieve service actuals",
+        ) from exc
 
 
 def _non_negative_int(value: Any, field: str) -> int:
@@ -479,12 +574,15 @@ async def list_targets(
     start_date: Optional[str] = Query(None, description="Range start (YYYY-MM-DD). Requires end_date."),
     end_date: Optional[str] = Query(None, description="Range end (YYYY-MM-DD). Requires start_date."),
     service: Optional[str] = Query(None, description="Optional service filter: friday or sunday."),
+    session_id: Optional[UUID] = Query(None, description="Selected event session for actual counts."),
+    actuals_service: Optional[str] = Query(None, description="Service category for the selected session: friday or sunday."),
     current_user: dict = Depends(get_current_user),
 ):
     """List Friday/Sunday targets.
 
     - No params: the current week (with upcoming service dates).
     - ``start_date`` + ``end_date``: every target in the range, for history.
+    - ``session_id`` + ``actuals_service``: refresh actuals for one selected session.
 
     Targets whose service day has passed are lazily auto-closed (locked) and
     their ``met`` flag is finalised.
@@ -493,9 +591,20 @@ async def list_targets(
         raise HTTPException(status_code=403, detail="Not authorized to view staff/intern targets")
 
     service_filter = _require_service(service) if service else None
+    actuals_service_filter = _require_service(actuals_service) if actuals_service else None
+    if bool(session_id) != bool(actuals_service_filter):
+        raise HTTPException(
+            status_code=400,
+            detail="session_id and actuals_service must be provided together",
+        )
 
     # ── Date-range (history) mode ──────────────────────────────────────────
     if start_date or end_date:
+        if session_id:
+            raise HTTPException(
+                status_code=400,
+                detail="session_id is only supported when loading a single week",
+            )
         if not (start_date and end_date):
             raise HTTPException(status_code=400, detail="Both start_date and end_date are required")
         start = _parse_date(start_date, "start_date")
@@ -564,15 +673,107 @@ async def list_targets(
     week_id = (week or current_week_identifier()).strip()
     parse_week_identifier(week_id)  # validate
 
+    # Determine available services from the event_session table for this week
+    available_services = await _get_available_services(week_id)
+
+    # Determine session_id based on the service filter (if provided)
+    selected_session_id = str(session_id) if session_id else None
+    selected_actuals_service = actuals_service_filter
+    if not selected_session_id and service_filter:
+        selected_session_id = await _get_session_id(service_filter, week_id)
+        selected_actuals_service = service_filter
+    elif not selected_session_id:
+        # If no service filter, try the first available service.
+        for service in SERVICES:
+            if available_services.get(service):
+                selected_session_id = await _get_session_id(service, week_id)
+                selected_actuals_service = service
+                break
+
+    # Get the names of people who have targets for this week
     rows = _fetch(week_id)
     if service_filter:
         rows = [row for row in rows if row.get("service") == service_filter]
+    
+    # Collect unique names from the targets
+    names: set = set()
+    for row in rows:
+        # The person_id is used to look up the person's name
+        person_id = row.get("person_id") or ""
+        if person_id:
+            # Get the person's name from the People table
+            try:
+                person_res = (
+                    get_supabase_admin()
+                    .table("People")
+                    .select("Name, Surname")
+                    .eq("_id", person_id)
+                    .limit(1)
+                    .execute()
+                )
+                person = (person_res.data or [None])[0]
+                if person:
+                    name = " ".join(
+                        part for part in [
+                            person.get("Name") or "",
+                            person.get("Surname") or "",
+                        ] if part
+                    ).strip()
+                    if name:
+                        names.add(name)
+            except Exception:
+                pass
+
+    # Get actuals using the Supabase function
+    actuals: Dict[str, int] = {}
+    if names and selected_session_id:
+        actuals = await _get_actuals_by_names_and_session(
+            list(names), selected_session_id
+        )
+
     _auto_close(rows)
+
+    # Serialize targets, replacing actual with values from the RPC if available
+    targets = []
+    for row in rows:
+        serialized = _serialize(row)
+        # Override actual with the value from the RPC if available
+        person_id = row.get("person_id") or ""
+        # Find the name for this person
+        person_name = ""
+        try:
+            person_res = (
+                get_supabase_admin()
+                .table("People")
+                .select("Name, Surname")
+                .eq("_id", person_id)
+                .limit(1)
+                .execute()
+            )
+            person = (person_res.data or [None])[0]
+            if person:
+                person_name = " ".join(
+                    part for part in [
+                        person.get("Name") or "",
+                        person.get("Surname") or "",
+                    ] if part
+                ).strip()
+        except Exception:
+            pass
+        
+        # Use the actual from RPC if available, otherwise use the table value
+        if (
+            person_name in actuals
+            and row.get("service") == selected_actuals_service
+        ):
+            serialized["actual"] = actuals[person_name]
+        
+        targets.append(serialized)
 
     return {
         "week_identifier": week_id,
         "services": await _service_info_with_events(week_id),
-        "targets": [_serialize(row) for row in rows],
+        "targets": targets,
     }
 
 

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Optional
+
+from fastapi import HTTPException
 
 from supabase_helpers.supabase_connection import supabase_admin as supabase
 
@@ -77,11 +79,61 @@ def sb_get_service_target_report(
     week: Optional[str] = None,
     org_filter: Optional[dict] = None,
     visible_leader_ids: Optional[set] = None,
+    session_id: Optional[str] = None,
+    actuals_service: Optional[str] = None,
     **_ignored,
 ) -> dict:
     targets = sb_list_service_targets(week=week, org_filter=org_filter, visible_leader_ids=visible_leader_ids)
+    if session_id and actuals_service:
+        eligible = [
+            row for row in targets
+            if row.get("service") in (None, "", actuals_service)
+        ]
+        names = sorted({
+            str(row.get("leader_name") or "").strip()
+            for row in eligible
+            if str(row.get("leader_name") or "").strip()
+        })
+        if names:
+            try:
+                result = supabase.rpc(
+                    "get_service_actuals",
+                    {"p_names": names, "p_session_id": session_id},
+                ).execute()
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=502,
+                    detail="Failed to retrieve service actuals",
+                ) from exc
+            actuals = {
+                str(row.get("name") or "").strip(): row.get("total")
+                for row in (result.data or [])
+            }
+            for row in eligible:
+                name = str(row.get("leader_name") or "").strip()
+                row["actual"] = actuals.get(name, 0)
+                row["service"] = row.get("service") or actuals_service.capitalize()
     total_target = sum(t.get("target_count") or 0 for t in targets)
     return {"targets": targets, "total_target": total_target, "total_targets": len(targets)}
+
+
+def sb_get_global_service_session(session_id: str) -> dict:
+    result = (
+        supabase.table("event_sessions")
+        .select("session_id,session_date")
+        .eq("session_id", session_id)
+        .limit(1)
+        .execute()
+    )
+    rows = result.data or []
+    # if not rows or rows[0].get("is_global") not in (True, "true", "True", 1):
+    #     raise ValueError("Selected session is not a global event")
+    session_date = rows[0].get("session_date")
+    try:
+        parsed_date = date.fromisoformat(str(session_date))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Selected global event has an invalid session date") from exc
+    return {"session_date": parsed_date}
 
 
 def sb_delete_service_target(target_id: str) -> bool:

@@ -273,10 +273,14 @@ def service_target_envelope(data: dict, period: ResolvedPeriod) -> ReportEnvelop
             "columns": [
                 {"key": "leader_name", "label": "Leader"},
                 {"key": "week_identifier", "label": "Week"},
+                {"key": "service", "label": "Service"},
                 {"key": "target_count", "label": "Target", "format": "number"},
                 {"key": "actual", "label": "Actual", "format": "number"},
             ],
-            "rows": [{**_clean_row(row), "actual": None} for row in targets],
+            "rows": [
+                {**_clean_row(row), "actual": row.get("actual")}
+                for row in targets
+            ],
         }],
         "series": [],
     })

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -130,3 +132,118 @@ def test_unprivileged_roles_are_rejected_by_the_api(client):
         sign_in(client, user)
         response = client.get("/staff-intern/targets")
         assert response.status_code == 403, user
+
+
+def test_actuals_use_get_service_actuals_rpc(monkeypatch):
+    calls = {}
+
+    class FakeSupabase:
+        def rpc(self, function_name, params):
+            calls["function_name"] = function_name
+            calls["params"] = params
+            return self
+
+        def execute(self):
+            return SimpleNamespace(data=[{"name": "Ada Person", "actual": 7}])
+
+    monkeypatch.setattr(staff_intern, "get_supabase", lambda: FakeSupabase())
+
+    actuals = asyncio.run(
+        staff_intern._get_actuals_by_names_and_session(
+            ["Ada Person"],
+            "00000000-0000-0000-0000-000000000001",
+        )
+    )
+
+    assert calls == {
+        "function_name": "get_service_actuals",
+        "params": {
+            "p_names": ["Ada Person"],
+            "p_session_id": "00000000-0000-0000-0000-000000000001",
+        },
+    }
+    assert actuals == {"Ada Person": 7}
+
+
+def test_selected_session_actuals_only_replace_its_service(client, monkeypatch):
+    rows = [
+        {
+            "id": 1,
+            "person_id": "person-1",
+            "service": "friday",
+            "week_identifier": "2026-W24",
+            "target_count": 5,
+            "actual": 1,
+        },
+        {
+            "id": 2,
+            "person_id": "person-1",
+            "service": "sunday",
+            "week_identifier": "2026-W24",
+            "target_count": 6,
+            "actual": 2,
+        },
+    ]
+
+    class FakePeopleTable:
+        def select(self, *_args):
+            return self
+
+        def eq(self, *_args):
+            return self
+
+        def limit(self, *_args):
+            return self
+
+        def execute(self):
+            return SimpleNamespace(data=[{"Name": "Ada", "Surname": "Person"}])
+
+    class FakeAdmin:
+        def table(self, *_args):
+            return FakePeopleTable()
+
+    async def available_services(_week):
+        return {"friday": [{}], "sunday": [{}]}
+
+    async def actuals_for_session(names, session_id):
+        assert names == ["Ada Person"]
+        assert session_id == "00000000-0000-0000-0000-000000000001"
+        return {"Ada Person": 7}
+
+    async def service_info(_week):
+        return {}
+
+    monkeypatch.setattr(staff_intern, "_fetch", lambda _week: rows)
+    monkeypatch.setattr(staff_intern, "_get_available_services", available_services)
+    monkeypatch.setattr(staff_intern, "_get_actuals_by_names_and_session", actuals_for_session)
+    monkeypatch.setattr(staff_intern, "_service_info_with_events", service_info)
+    monkeypatch.setattr(staff_intern, "_auto_close", lambda _rows: None)
+    monkeypatch.setattr(staff_intern, "get_supabase_admin", lambda: FakeAdmin())
+
+    sign_in(client, {"role": "admin", "email": "admin@example.test"})
+    response = client.get(
+        "/staff-intern/targets",
+        params={
+            "week": "2026-W24",
+            "session_id": "00000000-0000-0000-0000-000000000001",
+            "actuals_service": "friday",
+        },
+    )
+
+    assert response.status_code == 200
+    targets = {target["service"]: target for target in response.json()["targets"]}
+    assert targets["friday"]["actual"] == 7
+    assert targets["sunday"]["actual"] == 2
+
+
+def test_selected_session_requires_its_service_category(client):
+    sign_in(client, {"role": "admin", "email": "admin@example.test"})
+    response = client.get(
+        "/staff-intern/targets",
+        params={
+            "session_id": "00000000-0000-0000-0000-000000000001",
+        },
+    )
+
+    assert response.status_code == 400
+    assert "actuals_service" in response.json()["detail"]
