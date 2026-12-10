@@ -3848,6 +3848,7 @@ app.include_router(profile_router)
 app.include_router(push_notifications_router)
 app.include_router(report_schedule_router)
 
+
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
     return JSONResponse(
