@@ -61,7 +61,13 @@ _REPORT_CACHE_TTL_SECONDS = 45
 _report_cache: dict[str, tuple[float, Any]] = {}
 
 
-def _report_cache_key(scope: ReportScope, report_type: str, period: ResolvedPeriod, campus: str | None) -> str:
+def _report_cache_key(
+    scope: ReportScope,
+    report_type: str,
+    period: ResolvedPeriod,
+    campus: str | None,
+    variant: str = "",
+) -> str:
     visible = ""
     if scope.visible_leader_ids is not None:
         visible = str(sum(1 for _ in scope.visible_leader_ids))
@@ -78,6 +84,7 @@ def _report_cache_key(scope: ReportScope, report_type: str, period: ResolvedPeri
         str(scope.scope_owner_person_id or ""),
         visible,
         "super" if scope.is_super else "scoped",
+        variant,
     ])
 
 PERIOD_TOKENS = [
@@ -434,11 +441,16 @@ async def get_report(
 ):
     scope = _organization_scope(scope, organization)
     resolved = _resolved_period(period, start_date, end_date)
-    cache_key = _report_cache_key(scope, report_type, resolved, campus)
+    # The selected global event changes the actuals, so it must be part of the
+    # cache key; otherwise a report cached without an event is reused for one.
+    variant = f"{session_id or ''}|{actuals_service or ''}"
+    cache_key = _report_cache_key(scope, report_type, resolved, campus, variant)
     cached = _report_cache.get(cache_key)
     if cached and (time.monotonic() - cached[0]) < _REPORT_CACHE_TTL_SECONDS:
         return cached[1]
-    result = await _report_envelope(report_type, scope, resolved, campus)
+    result = await _report_envelope(
+        report_type, scope, resolved, campus, session_id, actuals_service
+    )
     _report_cache[cache_key] = (time.monotonic(), result)
     return result
 

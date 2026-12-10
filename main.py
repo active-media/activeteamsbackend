@@ -8673,13 +8673,14 @@ async def create_report_schedule(payload: ReportScheduleCreate, current_user: di
     organization = current_user.get("Organization") or current_user.get("organization")
     if not organization:
         raise HTTPException(status_code=403, detail="Organization not associated with user")
-    owner_id = payload.scope_owner_person_id.strip()
-    people = await asyncio.to_thread(load_people_for_organization, {"Organization": organization})
-    if not any(str(person.get("_id") or "").strip() == owner_id for person in people):
-        raise HTTPException(status_code=422, detail="Schedule owner must belong to the selected organization")
+    owner_id = (payload.scope_owner_person_id or "").strip()
+    if owner_id:
+        people = await asyncio.to_thread(load_people_for_organization, {"Organization": organization})
+        if not any(str(person.get("_id") or "").strip() == owner_id for person in people):
+            raise HTTPException(status_code=422, detail="Schedule owner must belong to the selected organization")
     created_by = current_user.get("_id") or current_user.get("id")
     schedule_payload = payload.model_dump(exclude_unset=True)
-    schedule_payload["scope_owner_person_id"] = owner_id
+    schedule_payload["scope_owner_person_id"] = owner_id or None
     schedule_payload["report_type"] = _legacy_schedule_type(schedule_payload["report_type"])
     try:
         schedule = await asyncio.to_thread(
@@ -8696,12 +8697,13 @@ async def update_report_schedule(schedule_id: str, payload: ReportScheduleUpdate
     if not organization:
         raise HTTPException(status_code=403, detail="Organization not associated with user")
     schedule_payload = payload.model_dump(exclude_unset=True)
-    if schedule_payload.get("scope_owner_person_id") is not None:
-        owner_id = schedule_payload["scope_owner_person_id"].strip()
-        people = await asyncio.to_thread(load_people_for_organization, {"Organization": organization})
-        if not any(str(person.get("_id") or "").strip() == owner_id for person in people):
-            raise HTTPException(status_code=422, detail="Schedule owner must belong to the selected organization")
-        schedule_payload["scope_owner_person_id"] = owner_id
+    if "scope_owner_person_id" in schedule_payload:
+        owner_id = (schedule_payload.get("scope_owner_person_id") or "").strip()
+        if owner_id:
+            people = await asyncio.to_thread(load_people_for_organization, {"Organization": organization})
+            if not any(str(person.get("_id") or "").strip() == owner_id for person in people):
+                raise HTTPException(status_code=422, detail="Schedule owner must belong to the selected organization")
+        schedule_payload["scope_owner_person_id"] = owner_id or None
     if schedule_payload.get("report_type"):
         schedule_payload["report_type"] = _legacy_schedule_type(schedule_payload["report_type"])
     try:
@@ -14276,6 +14278,21 @@ def _build_target_org_filter(current_user: dict) -> None:
         return None
     return {'Organization': org}
 
+
+def _target_error_to_http(error: Exception, *, action: str) -> HTTPException:
+    """Map a Supabase/PostgREST failure to an HTTPException with a valid status."""
+    raw_status = getattr(error, 'status_code', None)
+    try:
+        status = int(raw_status)
+    except (TypeError, ValueError):
+        status = 500
+    if status < 400 or status > 599:
+        status = 500
+    detail = getattr(error, 'message', None) or str(error)
+    logger.error('%s failed (status=%s): %s', action, status, detail)
+    return HTTPException(status_code=status, detail=detail)
+
+
 @app.post('/targets/service', response_model=dict)
 async def set_service_target(
     payload: dict = Body(...),
@@ -14318,9 +14335,7 @@ async def set_service_target(
         raise
     except Exception as e:
         logger.exception('Error setting service target')
-        status = getattr(e, 'status_code', None) or getattr(e, 'code', None) or 500
-        detail = getattr(e, 'message', None) or str(e)
-        raise HTTPException(status_code=int(status), detail=detail)
+        raise _target_error_to_http(e, action='Service target save') from e
 
 @app.post('/targets/twelve-tasks', response_model=dict)
 async def set_twelve_tasks_target(
@@ -14398,9 +14413,7 @@ async def set_twelve_tasks_target(
         raise
     except Exception as e:
         logger.exception('Error setting Twelve Tasks target')
-        status = getattr(e, 'status_code', None) or getattr(e, 'code', None) or 500
-        detail = getattr(e, 'message', None) or str(e)
-        raise HTTPException(status_code=int(status), detail=detail)
+        raise _target_error_to_http(e, action='Twelve Tasks target save') from e
 
 @app.get('/targets/service', response_model=dict)
 async def get_service_targets(

@@ -193,8 +193,8 @@ def _generate_report(schedule: dict) -> bytes:
 
     org = str(schedule.get("Organization") or "").strip()
     owner_id = str(schedule.get("scope_owner_person_id") or "").strip()
-    if not org or not owner_id:
-        raise ValueError("Scheduled reports require an organization and scope owner")
+    if not org:
+        raise ValueError("Scheduled reports require an organization")
 
     # Determine period token based on frequency (the period that just ended)
     if schedule.get("frequency") == "daily":
@@ -211,13 +211,18 @@ def _generate_report(schedule: dict) -> bytes:
 
     start, end = resolved.start.isoformat(), resolved.end.isoformat()
     org_filter = {"Organization": org}
-    people = load_people_for_organization(org_filter)
-    visible_ids = visible_person_ids(owner_id, people)
-    if not visible_ids:
-        raise ValueError(
-            f"Schedule scope owner {owner_id!r} is not a person in organization {org!r}"
-        )
-    scope = ReportScope(org_filter, False, "leader", owner_id, visible_ids, owner_id)
+    if owner_id:
+        people = load_people_for_organization(org_filter)
+        visible_ids = visible_person_ids(owner_id, people)
+        if not visible_ids:
+            raise ValueError(
+                f"Schedule scope owner {owner_id!r} is not a person in organization {org!r}"
+            )
+        scope = ReportScope(org_filter, False, "leader", owner_id, visible_ids, owner_id)
+    else:
+        # No owner: run the report for the whole organization.
+        visible_ids = None
+        scope = ReportScope(org_filter, True, "admin", "", None, None)
 
     async def generate() -> bytes:
         envelope = await _report_envelope(canonical, scope, resolved, None)
@@ -303,7 +308,15 @@ def run_due_schedules() -> dict:
             continue
        
         scheduled_date, scheduled_at = scheduled
-        
+        if scheduled_date > today:
+            summary["skipped"] += 1
+            logger.info(
+                "Schedule %s is not due until %s; skipping",
+                schedule.get("id"),
+                scheduled_date,
+            )
+            continue
+
         new_next = report_schedules_helpers.compute_next_run(schedule, scheduled_at)
         updated = (
             supabase.table("report_schedules")

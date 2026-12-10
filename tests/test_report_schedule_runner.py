@@ -59,21 +59,40 @@ def test_report_pdf_renderer_returns_pdf_with_report_data():
     assert content.rstrip().endswith(b"%%EOF")
 
 
-@pytest.mark.parametrize(
-    "schedule",
-    [
-        {"Organization": "Example Org"},
-        {"Organization": "Example Org", "scope_owner_person_id": "missing-owner"},
-    ],
-)
-def test_scheduled_report_fails_closed_without_valid_owner(schedule):
+def test_scheduled_report_fails_closed_with_invalid_owner():
     with pytest.raises(ValueError, match="owner"):
         runner._generate_report({
-            **schedule,
+            "Organization": "Example Org",
+            "scope_owner_person_id": "missing-owner",
             "report_type": "cells_graph",
             "format": "pdf",
             "frequency": "weekly",
         })
+
+
+def test_scheduled_report_without_owner_runs_for_whole_organization(monkeypatch):
+    envelope = report_envelope()
+    received = []
+
+    async def get_envelope(report_type, scope, period, campus):
+        received.append(scope)
+        return envelope
+
+    monkeypatch.setattr("reporting_core.router._report_envelope", get_envelope)
+    monkeypatch.setattr("reporting_core.pdf_export.build_report_pdf", lambda _envelope: b"%PDF-test")
+
+    result = runner._generate_report({
+        "Organization": "Example Org",
+        "report_type": "cells_graph",
+        "format": "pdf",
+        "frequency": "weekly",
+    })
+
+    assert result == b"%PDF-test"
+    assert len(received) == 1
+    assert received[0].org_filter == {"Organization": "Example Org"}
+    assert received[0].visible_leader_ids is None
+    assert received[0].scope_owner_person_id is None
 
 
 def test_scheduled_pdf_uses_report_envelope_and_works_inside_running_loop(monkeypatch):

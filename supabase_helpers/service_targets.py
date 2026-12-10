@@ -44,13 +44,36 @@ def sb_upsert_service_target(
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
 
-    result = (
-        supabase.table("service_targets")
-        .upsert(data, on_conflict="leader_name,week_identifier,organization")
+    # Do the "upsert" by hand instead of relying on ON CONFLICT.
+    # migrations/002 replaced the old (leader_name, week_identifier, organization)
+    # unique constraints with PARTIAL indexes that also include `service`, so
+    # PostgREST cannot match the 3-column ON CONFLICT target any more (42P10).
+    # This endpoint writes rows without a service, so look for that row first.
+    table = supabase.table("service_targets")
+    existing_rows = (
+        table.select("id,service")
+        .eq("leader_name", data["leader_name"])
+        .eq("week_identifier", week_identifier)
+        .eq("organization", org_value)
         .execute()
+    ).data or []
+
+    # Prefer the service-less row this endpoint owns; fall back to the only
+    # matching row (the pre-migration behaviour when a single row existed).
+    current = next(
+        (row for row in existing_rows if not str(row.get("service") or "").strip()),
+        None,
     )
+    if current is None and len(existing_rows) == 1:
+        current = existing_rows[0]
+
+    if current and current.get("id") is not None:
+        result = table.update(data).eq("id", current["id"]).execute()
+    else:
+        result = table.insert(data).execute()
+
     if not result.data:
-        raise RuntimeError("service target upsert returned no data")
+        raise RuntimeError("service target save returned no data")
     return result.data[0]
 
 
@@ -105,12 +128,14 @@ def sb_get_service_target_report(
             for row in eligible
             if str(row.get("leader_name") or "").strip()
         })
+        print("n")
         if names:
             try:
                 result = supabase.rpc(
                     "get_service_actuals",
                     {"p_names": names, "p_session_id": session_id},
                 ).execute()
+                print(f"get_service_actuals result: HERE ===> {result.data}")
             except Exception as exc:
                 raise HTTPException(
                     status_code=502,

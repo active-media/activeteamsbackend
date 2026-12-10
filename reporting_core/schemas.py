@@ -118,7 +118,7 @@ class ReportScheduleCreate(BaseModel):
     time: str
     format: Literal["pdf", "csv", "xlsx"]
     recipients: list[str]
-    scope_owner_person_id: str
+    scope_owner_person_id: str | None = None
     weekday: str | None = None
     day_of_month: int | None = None
 

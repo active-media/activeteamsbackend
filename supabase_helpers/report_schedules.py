@@ -168,7 +168,7 @@ def create_report_schedule(payload: dict, organization: str, created_by: str) ->
         "time_of_day": payload["time"],  # 'HH:MM'
         "format": payload["format"],
         "recipients": payload["recipients"],
-        "scope_owner_person_id": payload["scope_owner_person_id"].strip(),
+        "scope_owner_person_id": (payload.get("scope_owner_person_id") or "").strip() or None,
         "active": True,
         "created_by": created_by,
         "last_run_at": None,
@@ -199,7 +199,7 @@ def update_report_schedule(schedule_id: str, payload: dict, organization: str) -
         if key in payload and payload[key] is not None:
             update_fields[key] = payload[key]
     if "scope_owner_person_id" in update_fields:
-        update_fields["scope_owner_person_id"] = update_fields["scope_owner_person_id"].strip()
+        update_fields["scope_owner_person_id"] = update_fields["scope_owner_person_id"].strip() or None
     if "time" in payload and payload["time"] is not None:
         update_fields["time_of_day"] = payload["time"]
 
