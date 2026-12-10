@@ -18,7 +18,7 @@ from datetime import datetime, timezone, timedelta
 
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, HTTPException,BackgroundTasks,Header
+from fastapi import APIRouter, HTTPException,BackgroundTasks,Header,Body
 import secrets
 
 from supabase_helpers import report_schedules as report_schedules_helpers
@@ -381,10 +381,11 @@ def _schedule_run_date(schedule: dict):
     return run_at.astimezone(SAST).date(), run_at
 
 @router.get("/run_due_schedules")
-def trigger_job(background_tasks: BackgroundTasks, x_cron_secret: str = Header(None)):
+def trigger_job(background_tasks: BackgroundTasks, body: dict = Body(...)):
     expected = os.environ["CRON_SECRET"]
-    # if not x_cron_secret or not secrets.compare_digest(x_cron_secret, expected):
-    #     raise HTTPException(status_code=401, detail="Unauthorized")
+    x_cron_secret = body.get("cron_secret")
+    if not x_cron_secret or not secrets.compare_digest(x_cron_secret, expected):
+        raise HTTPException(status_code=401, detail="Unauthorized")
     background_tasks.add_task(run_due_schedules)
     return {"status": "started"}
 
@@ -401,17 +402,13 @@ def run_due_schedules() -> dict:
 
     summary = {"date": today.isoformat(), "processed": 0, "succeeded": 0, "failed": 0, "skipped": 0}
     for schedule in schedules:
-        if not schedule.get("active"):
-            continue
         scheduled = _schedule_run_date(schedule)
         if scheduled is None:
             summary["skipped"] += 1
             continue
-        print("1")
+       
         scheduled_date, scheduled_at = scheduled
-        # if scheduled_date != today:
-        #     continue
-        print("2")
+        
         new_next = report_schedules_helpers.compute_next_run(schedule, scheduled_at)
         updated = (
             supabase.table("report_schedules")

@@ -262,6 +262,13 @@ async def create_event(event: EventCreate, current_user: dict = Depends(get_curr
             leader12 = f"{leader12Query[0].get('Name')} {leader12Query[0].get('Surname')}"
             leader12email = leader12Query[0].get("Email")
 
+        leader144Query = supabase.table("People").select("*").eq("_id", leader.get("LeaderPath[2]")).limit(1).execute().data
+        leader144 = ""
+        leader144email = ""
+        if leader144Query:
+            leader144 = f"{leader144Query[0].get('Name')} {leader144Query[0].get('Surname')}"
+            leader144email = leader144Query[0].get("Email")
+
         
         final_data = {
             "event_name": event_data.get("eventName","No Event Name"),
@@ -288,6 +295,8 @@ async def create_event(event: EventCreate, current_user: dict = Depends(get_curr
             "leader_at_1": leader1,
             "leader_at_12": leader12,
             "leader_at_12_email": leader12email,
+            "leader_at_144": leader144,
+            "leader_at_144_email": leader144email,
         } 
         print("Final event creation data",final_data) 
 
@@ -1115,7 +1124,7 @@ async def get_other_events(
         else:
             fetched_other_events = supabase.rpc("get_global_events",{}).execute().data
 
-        # print("fetched events",fetched_other_events)
+        print("fetched events",fetched_other_events)
         fetched_event_ids = [ 
             event.get("event_id") for event in fetched_other_events
         ]
@@ -1135,22 +1144,33 @@ async def get_other_events(
         start_str = three_weeks_ago.strftime("%Y-%m-%d")
         end_str = ref.strftime("%Y-%m-%d")
 
-        sessions =[]
-        if status: 
-            sessions=(supabase.table("event_sessions")
+        session_query = (
+            supabase.table("event_sessions")
             .select("*")
-            # .gte("session_date", start_str).lte("session_date", end_str)
             .in_("event_id", [str(i) for i in fetched_event_ids])
-            .eq("status",status).execute().data
-
+        )
+        if status:
+            session_query = session_query.eq("status", status)
+        if start_date and end_date:
+            try:
+                start_day = date.fromisoformat(start_date)
+                end_day = date.fromisoformat(end_date)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail="start_date and end_date must use YYYY-MM-DD",
+                ) from exc
+            if end_day < start_day:
+                raise HTTPException(
+                    status_code=400,
+                    detail="end_date must be on or after start_date",
+                )
+            session_query = (
+                session_query
+                .gte("session_date", start_date)
+                .lte("session_date", end_date)
             )
-        else:
-            sessions = (supabase.table("event_sessions")
-            .select("*")
-            # .gte("session_date", start_str).lte("session_date", end_str)
-            .in_("event_id", [str(i) for i in fetched_event_ids])
-            .execute().data
-            )
+        sessions = session_query.execute().data or []
         if not isTicketed:
             general_events = []
             for session in sessions:
@@ -1266,6 +1286,8 @@ async def get_other_events(
         }
         
 
+    except HTTPException:
+        raise
     except Exception as e:
         print(f"ERROR in /eventsdata: {e}")
         import traceback
@@ -3300,15 +3322,15 @@ async def create_consolidation(
         if not person_data.data:
             raise HTTPException(status_code=404, detail=f"Error creating consolidation: Person not found")
         person = person_data.data[0]
-        print("person------>>>>>>>>>>", person)
+
 
         def normalize_leader_path(person: dict) -> str | None:
             # 1. Safely retrieve the leader path using your fallback chain
             raw_path = (
-                person.get("LeaderPath[3]")
-                or person.get("LeaderPath[2]")
-                or person.get("LeaderPath[1]")
-                or person.get("LeaderPath[0]")
+                # person.get("LeaderPath[3]")
+                # or person.get("LeaderPath[2]")
+                person.get("LeaderPath[1]")
+                # or person.get("LeaderPath[0]")
             )
 
             if raw_path is None:
@@ -3407,6 +3429,7 @@ async def create_consolidation(
         event_id = consolidation.event_id or session.get("event_id")
         if is_new_person_task:
             new_person_payload = {
+                "session_id": session_id,
                 "event_id": event_id,
                 "mongo_id": str(person.get("_id") or consolidation.person_id),
                 "name": consolidation.person_name or person.get("Name", ""),
@@ -3418,6 +3441,7 @@ async def create_consolidation(
                 "notes": consolidation.notes or notes,
                 "is_checked_in": bool(consolidation.is_check_in),
                 "needs_db_entry": False,
+                "event_name": session.get("event_name") or "",
                 "person_id": person.get("person_id"),
             }
             supabase.table("event_new_people").insert(new_person_payload).execute()

@@ -54,8 +54,7 @@ from auth.models import (
     UserCreater,
     UserList,
 )
-from auth.utils import get_current_user
-from passlib.context import CryptContext
+from auth.utils import get_current_user, hash_password
 from supabase_helpers.supabase_client import supabase_admin as supabase
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -108,8 +107,6 @@ ROLE_HIERARCHY = {
     "supreme_admin": 6,
 }
 
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-
 # Default org_id used for event types when the org slug is not available.
 DEFAULT_ORG_ID = "69c63afc4c3e2fdfc5a4840d"
 
@@ -135,6 +132,151 @@ def get_org_name(current_user: dict) -> Optional[str]:
 def get_user_id(current_user: dict) -> str:
     """Return the user's id string regardless of which key it lives under."""
     return str(current_user.get("id") or current_user.get("_id") or "")
+
+
+def _clean_person_ref(value) -> str:
+    """Normalise a People id that may be wrapped as {'$oid': '...'}."""
+    if value is None:
+        return ""
+    ref = str(value).strip()
+    if not ref or ref.lower() in ("none", "null"):
+        return ""
+    oid_match = re.search(r'\$oid"?\s*:\s*"([0-9a-fA-F]{24})"', ref)
+    return oid_match.group(1) if oid_match else ref
+
+
+def resolve_inviter_leader_fields(
+    invited_by: Optional[str],
+    org_id: Optional[str] = None,
+    organization: Optional[str] = None,
+) -> Optional[dict]:
+    """
+    Derive a new user's leader fields from their inviter (invitedBy).
+
+    The hierarchy is root-first: [LeaderPath[0], LeaderPath[1], ..., inviter].
+    Returns leader12/leader144/leader1728 (names) plus LeaderPath[0..2]
+    (People ids), or None when the inviter cannot be found.
+    """
+    ref = _clean_person_ref(invited_by)
+    if not ref:
+        return None
+
+    inviter = None
+    try:
+        # 1. invitedBy holds a People id
+        for col in ("_id", "person_id"):
+            res = supabase.table("People").select("*").eq(col, ref).limit(1).execute()
+            if res.data:
+                inviter = res.data[0]
+                break
+
+        # 2. invitedBy is an email address
+        if inviter is None:
+            res = (
+                supabase.table("People")
+                .select("*")
+                .ilike("Email", ref)
+                .limit(1)
+                .execute()
+            )
+            if res.data:
+                inviter = res.data[0]
+
+        # 3. invitedBy is a full name ("Name Surname") or first name
+        if inviter is None:
+            tokens = ref.split()
+            first_name = tokens[0] if tokens else ""
+            last_name = " ".join(tokens[1:]) if len(tokens) > 1 else ""
+            if first_name:
+                query = supabase.table("People").select("*").ilike("Name", first_name)
+                if last_name:
+                    query = query.ilike("Surname", last_name)
+                if org_id:
+                    query = query.eq("org_id", org_id)
+                elif organization:
+                    query = query.ilike("Organization", organization)
+                res = query.limit(1).execute()
+                if res.data:
+                    inviter = res.data[0]
+                elif org_id and organization:
+                    res = (
+                        supabase.table("People")
+                        .select("*")
+                        .ilike("Name", first_name)
+                        .ilike("Surname", last_name)
+                        .ilike("Organization", organization)
+                        .limit(1)
+                        .execute()
+                    )
+                    if res.data:
+                        inviter = res.data[0]
+    except Exception as e:
+        print(f"Inviter lookup failed for '{invited_by}': {e}")
+        return None
+
+    if not inviter:
+        return None
+
+    # Inviter's ancestors (root-first), then the inviter themselves.
+    inviter_path = []
+    for idx in range(4):
+        pid = _clean_person_ref(inviter.get(f"LeaderPath[{idx}]"))
+        if pid:
+            inviter_path.append(pid)
+
+    inviter_ref = _clean_person_ref(inviter.get("_id")) or _clean_person_ref(
+        inviter.get("person_id")
+    )
+    leader_path = []
+    for pid in inviter_path + ([inviter_ref] if inviter_ref else []):
+        if pid and pid not in leader_path:
+            leader_path.append(pid)
+
+    # Leader @N display names (index 0 = Leader @1, 3 = Leader @1728).
+    leader_names = ["", "", "", ""]
+    inviter_full_name = (
+        f"{inviter.get('Name', '')} {inviter.get('Surname', '')}".strip()
+    )
+    for idx, field in enumerate(
+        ("Leader @1", "Leader @12", "Leader @144", "Leader @1728")
+    ):
+        if idx < len(inviter_path):
+            leader_names[idx] = (inviter.get(field) or "").strip()
+    if len(inviter_path) < len(leader_names):
+        leader_names[len(inviter_path)] = inviter_full_name
+
+    # Prefer freshly resolved names from the People table when available.
+    if leader_path:
+        try:
+            leader_rows = (
+                supabase.table("People")
+                .select("_id, Name, Surname")
+                .in_("_id", leader_path)
+                .execute()
+                .data
+                or []
+            )
+            names_by_id = {
+                _clean_person_ref(row.get("_id")): (
+                    f"{row.get('Name', '')} {row.get('Surname', '')}".strip()
+                )
+                for row in leader_rows
+            }
+            for idx, pid in enumerate(leader_path[: len(leader_names)]):
+                resolved_name = names_by_id.get(pid)
+                if resolved_name:
+                    leader_names[idx] = resolved_name
+        except Exception as e:
+            print(f"Leader name lookup failed: {e}")
+
+    return {
+        "leader12": leader_names[1],
+        "leader144": leader_names[2],
+        "leader1728": leader_names[3],
+        "LeaderPath[0]": leader_path[0] if len(leader_path) > 0 else "",
+        "LeaderPath[1]": leader_path[1] if len(leader_path) > 1 else "",
+        "LeaderPath[2]": leader_path[2] if len(leader_path) > 2 else "",
+    }
 
 
 async def invalidate_organizations_cache():
@@ -844,60 +986,166 @@ async def add_uuids_to_all_events(current_user: dict = Depends(get_current_user)
 # ===========================================================================
 
 
+def get_supabase_error_detail(error: Exception) -> str:
+    """Extract the useful message from a Supabase/GoTrue exception."""
+    detail = str(error)
+    json_method = getattr(error, "json", None)
+    try:
+        payload = json_method() if callable(json_method) else json_method
+        if isinstance(payload, dict):
+            detail = payload.get("msg") or payload.get("message") or detail
+    except Exception:
+        pass
+    return detail
+
+
+def find_existing_user_by_email(email: str) -> list:
+    """All Users rows for an email, case-insensitively (one role per email)."""
+    result = (
+        supabase.table("Users")
+        .select("_id, email, role")
+        .ilike("email", email)
+        .execute()
+    )
+    return result.data or []
+
+
 @router.post("/users", response_model=MessageResponse)
 async def create_user(user_data: UserCreater, current_user: dict = Depends(get_current_user)):
-    """Create a new user - Admin only."""
-    is_supreme = current_user.get("is_supreme_admin")
+    """Create a new user (admins and super admins) with a working auth account."""
+    is_supreme = current_user.get("is_supreme_admin") is True
 
     if not is_supreme and current_user.get("role") != "admin":
         raise HTTPException(status_code=403, detail="Admin access required")
 
+    email = (user_data.email or "").strip().lower()
+    if not email:
+        raise HTTPException(status_code=400, detail="Email is required")
+
+    valid_roles = ["admin", "leader", "leaderAt12", "user", "registrant"]
+    role = user_data.role or "user"
+    if role not in valid_roles:
+        raise HTTPException(status_code=400, detail="Invalid role")
+
+    if not is_supreme and role == "admin":
+        raise HTTPException(status_code=403, detail="Cannot create admin users")
+
+    org_name = (user_data.organization or "").strip() if is_supreme else ""
+    if not org_name:
+        org_name = get_org_name(current_user) or "Active Church"
+
     try:
-        existing = (
-            supabase.table("Users")
-            .select("_id")
-            .eq("email", user_data.email)
-            .limit(1)
-            .execute()
+        if find_existing_user_by_email(email):
+            raise HTTPException(status_code=409, detail="User with this email already exists")
+
+        org_id = ""
+        try:
+            org_res = (
+                supabase.table("Organizations")
+                .select("_id")
+                .ilike("name", org_name)
+                .limit(1)
+                .execute()
+            )
+            if org_res.data:
+                org_id = org_res.data[0].get("_id", "")
+        except Exception as e:
+            print(f"Could not resolve organization id for {org_name}: {e}")
+
+        person_id = None
+        try:
+            person_res = (
+                supabase.table("People")
+                .select("person_id")
+                .ilike("Email", email)
+                .limit(1)
+                .execute()
+            )
+            if person_res.data:
+                person_id = person_res.data[0].get("person_id")
+        except Exception as e:
+            print(f"Could not resolve person id for {email}: {e}")
+
+        # ── Leader chain derived from the inviter (invitedBy) ───────────────
+        derived_leaders = resolve_inviter_leader_fields(
+            user_data.invitedBy,
+            org_id=org_id or current_user.get("org_id"),
+            organization=org_name,
         )
-        if existing.data:
-            raise HTTPException(status_code=400, detail="User with this email already exists")
 
-        valid_roles = ["admin", "leader", "leaderAt12", "user", "registrant"]
-        if user_data.role not in valid_roles:
-            raise HTTPException(status_code=400, detail="Invalid role")
+        if derived_leaders:
+            leader12 = derived_leaders["leader12"]
+            leader144 = derived_leaders["leader144"]
+            leader1728 = derived_leaders["leader1728"]
+            leader_path_0 = derived_leaders["LeaderPath[0]"]
+            leader_path_1 = derived_leaders["LeaderPath[1]"]
+            leader_path_2 = derived_leaders["LeaderPath[2]"]
+        else:
+            # No inviter resolved — keep any explicit values the client sent.
+            leader12 = user_data.leader12 or ""
+            leader144 = user_data.leader144 or ""
+            leader1728 = user_data.leader1728 or ""
+            leader_path_0 = ""
+            leader_path_1 = ""
+            leader_path_2 = ""
 
-        if not is_supreme and user_data.role == "admin":
-            raise HTTPException(status_code=403, detail="Cannot create admin users")
+        try:
+            auth_result = supabase.auth.admin.create_user(
+                {
+                    "email": email,
+                    "password": user_data.password,
+                    "email_confirm": True,
+                }
+            )
+        except Exception as e:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Could not create auth account: {get_supabase_error_detail(e)}",
+            )
 
-        hashed_password = pwd_context.hash(user_data.password)
+        auth_user = getattr(auth_result, "user", None)
+        auth_uuid = getattr(auth_user, "id", None)
 
         user_doc = {
+            "_id": str(uuid.uuid4()),
             "name": user_data.name,
             "surname": user_data.surname,
-            "email": user_data.email,
-            "password": hashed_password,
+            "email": email,
+            "password": hash_password(user_data.password),
             "phone_number": user_data.phone_number,
             "date_of_birth": user_data.date_of_birth.isoformat() if user_data.date_of_birth else None,
             "home_address": user_data.address,
             "gender": user_data.gender,
             "invited_by": user_data.invitedBy,
-            "leader12": user_data.leader12,
-            "leader144": user_data.leader144,
-            "leader1728": user_data.leader1728,
+            "leader12": leader12,
+            "leader144": leader144,
+            "leader1728": leader1728,
+            "LeaderPath[0]": leader_path_0,
+            "LeaderPath[1]": leader_path_1,
+            "LeaderPath[2]": leader_path_2,
             "stage": user_data.stage or "Win",
-            "role": user_data.role,
-            "Organization": get_org_name(current_user),
+            "role": role,
+            "Organization": org_name,
+            "org_id": org_id,
+            "person_id": person_id,
             "created_at": datetime.utcnow().isoformat(),
             "updated_at": datetime.utcnow().isoformat(),
         }
 
-        supabase.table("Users").insert(user_doc).execute()
+        try:
+            supabase.table("Users").insert(user_doc).execute()
+        except Exception as e:
+            if auth_uuid:
+                try:
+                    supabase.auth.admin.delete_user(auth_uuid)
+                except Exception as cleanup_error:
+                    print(f"Could not roll back auth user {auth_uuid}: {cleanup_error}")
+            raise HTTPException(status_code=500, detail=f"Error creating user: {str(e)}")
 
         await log_activity(
             user_id=get_user_id(current_user),
             action="USER_CREATED",
-            details=f"Created new user: {user_data.name} {user_data.surname} ({user_data.role})",
+            details=f"Created new user: {user_data.name} {user_data.surname} ({role})",
         )
 
         return MessageResponse(message=f"User {user_data.name} {user_data.surname} created successfully")
@@ -955,7 +1203,8 @@ async def get_all_users(
                 "email": u.get("email", ""),
                 "role": u.get("role", "user"),
                 "phone_number": u.get("phone_number"),
-                "organization": u.get("Organization") or "Unknown",
+                "Organization": u.get("Organization") or u.get("organization") or "N/A",
+                "organization": u.get("Organization") or u.get("organization") or "N/A",
                 "created_at": u.get("created_at"),
                 "date_of_birth": u.get("date_of_birth"),
                 "address": u.get("home_address"),
@@ -1107,14 +1356,14 @@ async def update_user_role(
 ):
     """Update a user's role - Admin only."""
     try:
-        is_supreme = current_user.get("is_supreme_admin")
+        is_supreme = current_user.get("is_supreme_admin") is True
 
         if not is_supreme and current_user.get("role") != "admin":
             raise HTTPException(status_code=403, detail="Admin access required")
 
         user_res = (
             supabase.table("Users")
-            .select("_id, name, surname, role, Organization")
+            .select("_id, name, surname, email, role, Organization")
             .eq("_id", user_id)
             .limit(1)
             .execute()
@@ -1125,12 +1374,25 @@ async def update_user_role(
         user = user_res.data[0]
 
         if not is_supreme:
-            if user.get("Organization") != get_org_name(current_user):
+            user_org_name = user.get("Organization") or user.get("organization")
+            if user_org_name != get_org_name(current_user):
                 raise HTTPException(status_code=403, detail="Cannot access users from other organizations")
 
         old_role = user.get("role", "user")
-        new_role = role_update.role
-        user_org = user.get("Organization", "")
+        new_role = (role_update.role or "").strip()
+        user_org = user.get("Organization") or user.get("organization") or ""
+
+        # Heal legacy duplicate accounts: an email must resolve to exactly one
+        # role, so keep the row being edited and remove the stale duplicates.
+        duplicate_rows = find_existing_user_by_email(user.get("email") or "")
+        for duplicate in duplicate_rows:
+            if str(duplicate.get("_id")) != str(user_id):
+                supabase.table("Users").delete().eq("_id", duplicate["_id"]).execute()
+                await log_activity(
+                    user_id=get_user_id(current_user),
+                    action="DUPLICATE_USER_REMOVED",
+                    details=f"Removed duplicate account for {user.get('email')}",
+                )
 
         ACTIVE_CHURCH_NAME = "Active Church"
         system_roles = ["admin", "leader", "leaderAt12", "user", "registrant"]
@@ -1176,15 +1438,15 @@ async def update_user_role(
 
 @router.delete("/users/{user_id}", response_model=MessageResponse)
 async def delete_user(user_id: str, current_user: dict = Depends(get_current_user)):
-    """Delete a user - Admin only."""
-    is_supreme = current_user.get("is_supreme_admin")
+    """Delete a user - super admins can delete anyone, admins only same-org non-admins."""
+    is_supreme = current_user.get("is_supreme_admin") is True
     if not is_supreme and current_user.get("role") != "admin":
         raise HTTPException(status_code=403, detail="Admin access required")
 
     try:
         user_res = (
             supabase.table("Users")
-            .select("_id, name, surname")
+            .select("_id, name, surname, role, Organization")
             .eq("_id", user_id)
             .limit(1)
             .execute()
@@ -1194,8 +1456,18 @@ async def delete_user(user_id: str, current_user: dict = Depends(get_current_use
 
         user = user_res.data[0]
 
-        if user["_id"] == get_user_id(current_user):
+        if str(user["_id"]) == get_user_id(current_user):
             raise HTTPException(status_code=400, detail="Cannot delete your own account")
+
+        if not is_supreme:
+            user_org = user.get("Organization") or user.get("organization")
+            if user_org != get_org_name(current_user):
+                raise HTTPException(
+                    status_code=403,
+                    detail="Cannot delete users from other organizations",
+                )
+            if (user.get("role") or "").lower() == "admin":
+                raise HTTPException(status_code=403, detail="Cannot delete another admin user")
 
         user_name = f"{user.get('name')} {user.get('surname')}"
 

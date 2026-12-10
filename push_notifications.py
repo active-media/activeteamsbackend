@@ -3,7 +3,7 @@ import logging
 import os
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException,BackgroundTasks, Header
+from fastapi import APIRouter, Depends, HTTPException,BackgroundTasks, Header,Body
 from pydantic import BaseModel, EmailStr, Field, HttpUrl, field_validator
 try:
     from pywebpush import WebPushException, webpush
@@ -21,6 +21,7 @@ from auth.utils import get_current_user
 from supabase_helpers.supabase_connection import supabase_admin
 from datetime import datetime
 from zoneinfo import ZoneInfo
+from supabase_helpers.report_schedule_runner import run_due_schedules
 
 
 logger = logging.getLogger(__name__)
@@ -208,12 +209,13 @@ def send_event_notification():
     print(f"Sent notifications to {len(emails)} users for {len(rows)} events.")
     return   
                           
-@router.post("/run-job/send-notifications")
-def run_send_notifications_job(background_tasks: BackgroundTasks, x_cron_secret: str = Header(None)):
-    print()
+@router.post("/run-job/send-notifications-reports")
+def run_send_notifications_job(background_tasks: BackgroundTasks, body: dict = Body(...)):
+    print(body)
     expected = os.environ["CRON_SECRET"]
-    if not x_cron_secret or not secrets.compare_digest(x_cron_secret, expected):
+    if not body.get("cron_secret") or not secrets.compare_digest(body.get("cron_secret"), expected):
         raise HTTPException(status_code=401, detail="Unauthorized")
     print("Running send notifications job...")
     background_tasks.add_task(send_event_notification)  # your existing job function
+    background_tasks.add_task(run_due_schedules)  # your existing job function
     return {"status": "started"}
