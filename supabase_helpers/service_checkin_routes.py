@@ -535,6 +535,7 @@ async def service_checkin_person(
                 )
                 .execute()
             )
+
             attendee_record = insert_resp2.data[0] if insert_resp2.data else {}
             update_res =supabase.table("event_sessions").update(
                 {"new_people_total": session.get("new_people_total", 0) + 1,
@@ -1801,7 +1802,7 @@ async def get_service_checkin_events(
         new_people_resp = (
             supabase.table("event_new_people")
             .select("*")
-            .eq("event_id", event_id)
+            .eq("session_id", session_id)
             .gte("added_at", datetime.strptime(session_date, "%Y-%m-%d"))
         )
         # if session_date:

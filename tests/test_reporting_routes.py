@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import logging
 import uuid
 
@@ -310,6 +310,81 @@ def test_cells_graph_xlsx_receives_campus_and_resolved_dates(client, admin_scope
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     )
     assert "cells_graph_2025-02-01_2025-02-28.xlsx" in response.headers["content-disposition"]
+
+
+def test_service_target_report_uses_actuals_for_the_selected_global_service(
+    client, admin_scope, monkeypatch
+):
+    set_scope(admin_scope)
+    mock_calculators(monkeypatch)
+    session_id = "00000000-0000-0000-0000-000000000001"
+
+    monkeypatch.setattr(
+        reporting_routes,
+        "sb_get_global_service_session",
+        lambda _session_id: {"session_date": date(2025, 2, 7)},
+    )
+    calls = []
+
+    def service(week, org_filter, visible_ids=None, **kwargs):
+        calls.append((week, kwargs))
+        target = {
+            "leader_name": "Alex Leader",
+            "week_identifier": week,
+            "target_count": 10,
+        }
+        if kwargs:
+            target.update({"actual": 6, "service": "Friday"})
+        return {"targets": [target]}
+
+    monkeypatch.setattr(reporting_routes, "sb_get_service_target_report", service)
+
+    params = {
+        "period": "2025-02",
+        "session_id": session_id,
+        "actuals_service": "friday",
+    }
+    response = client.get("/reporting/reports/service_target", params=params)
+    csv_export = client.get(
+        "/reporting/reports/service_target/export",
+        params={**params, "format": "csv"},
+    )
+
+    assert response.status_code == 200
+    assert csv_export.status_code == 200
+    assert "6" in csv_export.text
+    table = response.json()["tables"][0]
+    selected_row = next(row for row in table["rows"] if row["week_identifier"] == "2025-W06")
+    assert selected_row["actual"] == 6
+    assert selected_row["service"] == "Friday"
+    assert all(
+        kwargs == ({"session_id": session_id, "actuals_service": "friday"} if week == "2025-W06" else {})
+        for week, kwargs in calls
+    )
+
+
+def test_service_target_report_rejects_mismatched_event_service(
+    client, admin_scope, monkeypatch
+):
+    set_scope(admin_scope)
+    mock_calculators(monkeypatch)
+    monkeypatch.setattr(
+        reporting_routes,
+        "sb_get_global_service_session",
+        lambda _session_id: {"session_date": date(2025, 2, 7)},
+    )
+
+    response = client.get(
+        "/reporting/reports/service_target",
+        params={
+            "period": "2025-02",
+            "session_id": "00000000-0000-0000-0000-000000000001",
+            "actuals_service": "sunday",
+        },
+    )
+
+    assert response.status_code == 400
+    assert "must match" in response.json()["detail"]
 
 
 def test_cells_export_fetcher_applies_campus_and_dates(monkeypatch):

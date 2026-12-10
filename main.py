@@ -1464,7 +1464,7 @@ async def signup(user: UserCreate):
         org_name = (user.organization or "").strip()
         if not org_name:
             raise HTTPException(status_code=400, detail="Organization is required for signup")
-        existing = supabase.table("Users").select("_id").eq("email", email).limit(1).execute()
+        existing = supabase.table("Users").select("_id").ilike("email", email).limit(1).execute()
         if len(existing.data):
             raise HTTPException(status_code=400, detail="Email already registered")
 
@@ -1479,6 +1479,145 @@ async def signup(user: UserCreate):
 
         if not org_id:
             raise HTTPException(status_code=400, detail=f"Organization not found: {org_name}")
+
+        # ── Leader chain derived from the inviter (InvitedBy) ───────────────
+        def _clean_person_ref(value) -> str:
+            """Normalise a People id that may be wrapped as {'$oid': '...'}."""
+            if value is None:
+                return ""
+            ref = str(value).strip()
+            if not ref or ref.lower() in ("none", "null"):
+                return ""
+            oid_match = re.search(r'\$oid"?\s*:\s*"([0-9a-fA-F]{24})"', ref)
+            if oid_match:
+                return oid_match.group(1)
+            return ref
+
+        def _find_inviter():
+            invited_by_text = _clean_person_ref(user.invited_by)
+            invited_by_id = _clean_person_ref(user.invited_by_id)
+
+            # 1. explicit invited_by_id (People._id or person_id)
+            if invited_by_id:
+                for col in ("_id", "person_id"):
+                    res = (
+                        supabase.table("People")
+                        .select("*")
+                        .eq(col, invited_by_id)
+                        .limit(1)
+                        .execute()
+                    )
+                    if res.data:
+                        return res.data[0]
+
+            if not invited_by_text:
+                return None
+
+            # 2. invited_by holds a People id
+            for col in ("_id", "person_id"):
+                res = (
+                    supabase.table("People")
+                    .select("*")
+                    .eq(col, invited_by_text)
+                    .limit(1)
+                    .execute()
+                )
+                if res.data:
+                    return res.data[0]
+
+            # 3. invited_by is an email address
+            res = (
+                supabase.table("People")
+                .select("*")
+                .ilike("Email", invited_by_text)
+                .limit(1)
+                .execute()
+            )
+            if res.data:
+                return res.data[0]
+
+            # 4. invited_by is a full name ("Name Surname") or first name
+            tokens = invited_by_text.split()
+            first_name = tokens[0] if tokens else ""
+            last_name = " ".join(tokens[1:]) if len(tokens) > 1 else ""
+            if first_name:
+                query = supabase.table("People").select("*").ilike("Name", first_name)
+                if last_name:
+                    query = query.ilike("Surname", last_name)
+                if org_id:
+                    query = query.eq("org_id", org_id)
+                res = query.limit(1).execute()
+                if res.data:
+                    return res.data[0]
+            return None
+
+        inviter = None
+        try:
+            inviter = _find_inviter()
+        except Exception as e:
+            logger.warning(f"Inviter lookup failed for {email}: {e}")
+
+        # The new person's chain is root-first: inviter's ancestors + inviter.
+        inviter_path = []
+        if inviter:
+            for idx in range(4):
+                ref = _clean_person_ref(inviter.get(f"LeaderPath[{idx}]"))
+                if ref:
+                    inviter_path.append(ref)
+
+        leader_path = []
+        if inviter:
+            inviter_ref = _clean_person_ref(inviter.get("_id")) or _clean_person_ref(
+                inviter.get("person_id")
+            )
+            candidate_path = inviter_path + ([inviter_ref] if inviter_ref else [])
+            for ref in candidate_path:
+                if ref and ref not in leader_path:
+                    leader_path.append(ref)
+
+        # Leader @N are the display names for each entry of the chain.
+        leader_names = ["", "", "", ""]
+        if inviter:
+            inviter_full_name = (
+                f"{inviter.get('Name', '')} {inviter.get('Surname', '')}".strip()
+            )
+            for idx, field in enumerate(
+                ("Leader @1", "Leader @12", "Leader @144", "Leader @1728")
+            ):
+                if idx < len(inviter_path):
+                    leader_names[idx] = (inviter.get(field) or "").strip()
+            direct_leader_idx = len(inviter_path)
+            if direct_leader_idx < len(leader_names):
+                leader_names[direct_leader_idx] = inviter_full_name
+
+        # Prefer freshly resolved names from the People table when available.
+        if leader_path:
+            try:
+                leader_rows = (
+                    supabase.table("People")
+                    .select("_id, Name, Surname")
+                    .in_("_id", leader_path)
+                    .execute()
+                    .data
+                    or []
+                )
+                names_by_id = {
+                    _clean_person_ref(row.get("_id")): (
+                        f"{row.get('Name', '')} {row.get('Surname', '')}".strip()
+                    )
+                    for row in leader_rows
+                }
+                for idx, ref in enumerate(leader_path[: len(leader_names)]):
+                    resolved_name = names_by_id.get(ref)
+                    if resolved_name:
+                        leader_names[idx] = resolved_name
+            except Exception as e:
+                logger.warning(f"Leader name lookup failed for {email}: {e}")
+
+        leader_at_1, leader_at_12, leader_at_144, leader_at_1728 = leader_names
+        leader_path_0 = leader_path[0] if len(leader_path) > 0 else ""
+        leader_path_1 = leader_path[1] if len(leader_path) > 1 else ""
+        leader_path_2 = leader_path[2] if len(leader_path) > 2 else ""
 
         # Resolve the person_id: match an existing People row by email, then by
         # name+surname; otherwise create a new People row for this user.
@@ -1529,6 +1668,13 @@ async def signup(user: UserCreate):
                     "Stage": "Win",
                     "Organization": org_name,
                     "org_id": org_id,
+                    "Leader @1": leader_at_1,
+                    "Leader @12": leader_at_12,
+                    "Leader @144": leader_at_144,
+                    "Leader @1728": leader_at_1728,
+                    "LeaderPath[0]": leader_path_0,
+                    "LeaderPath[1]": leader_path_1,
+                    "LeaderPath[2]": leader_path_2,
                     "Date Created": now,
                     "UpdatedAt": now,
                 }
@@ -1564,6 +1710,11 @@ async def signup(user: UserCreate):
 
         supabase_uuid = auth_result.user.id
 
+        signup_roles = {"admin", "leader", "leaderAt12", "user", "registrant"}
+        signup_role = (user.role or "user").strip()
+        if signup_role not in signup_roles:
+            signup_role = "user"
+
         user_doc = {
             "_id": str(ObjectId()),
             "name": user.name,
@@ -1574,11 +1725,17 @@ async def signup(user: UserCreate):
             "invited_by": user.invited_by_id or user.invited_by or None,
             "phone_number": user.phone_number or None,
             "gender": user.gender or None,
-            "role": user.role or "member",
+            "role": signup_role,
             "stage": "Win",
             "Organization": org_name or None,
             "org_id": org_id,
             "person_id": person_id,
+            "leader12": leader_at_12,
+            "leader144": leader_at_144,
+            "leader1728": leader_at_1728,
+            "LeaderPath[0]": leader_path_0,
+            "LeaderPath[1]": leader_path_1,
+            "LeaderPath[2]": leader_path_2,
             "created_at": datetime.utcnow().isoformat(),
             "updated_at": datetime.utcnow().isoformat(),
         }
@@ -9110,7 +9267,7 @@ async def update_staff_intern(
     update_data: dict = Body(...),
     current_user: dict = Depends(get_current_user)
 ):
-    """Update a person's Staff/Intern classification and service figures."""
+    """Update a person's Staff/Intern classification and service figures (Supabase)."""
     try:
         role_text = (current_user.get("role") or "").lower().strip()
         email_text = (current_user.get("email") or "").lower().strip()
@@ -9118,20 +9275,15 @@ async def update_staff_intern(
             current_user.get("is_supreme_admin", False) or
             email_text == SUPREME_ADMIN_EMAIL.lower()
         )
+        role_token = role_text.replace(" ", "").replace("@", "").replace("_", "").replace("-", "")
         allowed = (
             is_supreme or
-            role_text == "admin" or
-            "admin" in role_text or
-            role_text == "leaderat12" or
-            "leaderat12" in role_text or
-            "leader at 12" in role_text or
-            "leader@12" in role_text
+            role_token == "admin" or
+            role_token.endswith("admin") or
+            role_token in {"leaderat12", "leader12", "leaderat1", "leader1", "leader"}
         )
         if not allowed:
             raise HTTPException(status_code=403, detail="Not authorized to update staff/intern data")
-
-        if not ObjectId.is_valid(person_id):
-            raise HTTPException(status_code=400, detail="Invalid person ID")
 
         set_fields: dict = {}
         if "staffStatus" in update_data:
@@ -9153,16 +9305,18 @@ async def update_staff_intern(
 
         set_fields["UpdatedAt"] = datetime.utcnow().isoformat()
 
-        result = await people_collection.update_one(
-            {"_id": ObjectId(person_id)},
-            {"$set": set_fields}
+        res = (
+            supabase_admin.table("People")
+            .update(set_fields)
+            .eq("_id", str(person_id).strip())
+            .execute()
         )
-        if result.matched_count == 0:
+        if not (res.data or []):
             raise HTTPException(status_code=404, detail="Person not found")
 
         if people_cache.get("data"):
             for i, person in enumerate(people_cache["data"]):
-                if str(person.get("_id")) == person_id:
+                if str(person.get("_id")) == str(person_id):
                     for field, new_value in set_fields.items():
                         people_cache["data"][i][field] = new_value
                     break
