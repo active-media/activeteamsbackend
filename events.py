@@ -3309,7 +3309,7 @@ async def create_consolidation(
         if not person_data.data:
             raise HTTPException(status_code=404, detail=f"Error creating consolidation: Person not found")
         person = person_data.data[0]
-        print("person------>>>>>>>>>>", person)
+
 
         def normalize_leader_path(person: dict) -> str | None:
             # 1. Safely retrieve the leader path using your fallback chain
@@ -3416,6 +3416,7 @@ async def create_consolidation(
         event_id = consolidation.event_id or session.get("event_id")
         if is_new_person_task:
             new_person_payload = {
+                "session_id": session_id,
                 "event_id": event_id,
                 "mongo_id": str(person.get("_id") or consolidation.person_id),
                 "name": consolidation.person_name or person.get("Name", ""),
@@ -3427,6 +3428,7 @@ async def create_consolidation(
                 "notes": consolidation.notes or notes,
                 "is_checked_in": bool(consolidation.is_check_in),
                 "needs_db_entry": False,
+                "event_name": session.get("event_name") or "",
                 "person_id": person.get("person_id"),
             }
             supabase.table("event_new_people").insert(new_person_payload).execute()
