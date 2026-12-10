@@ -6,6 +6,7 @@ import io
 import logging
 import os
 import tempfile
+import time
 from dataclasses import replace
 from datetime import date
 from typing import Any
@@ -55,6 +56,29 @@ from .scope import ReportScope, downline_ids, ensure_visible, get_report_scope, 
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/reporting", tags=["Reporting API"])
+
+_REPORT_CACHE_TTL_SECONDS = 45
+_report_cache: dict[str, tuple[float, Any]] = {}
+
+
+def _report_cache_key(scope: ReportScope, report_type: str, period: ResolvedPeriod, campus: str | None) -> str:
+    visible = ""
+    if scope.visible_leader_ids is not None:
+        visible = str(sum(1 for _ in scope.visible_leader_ids))
+    org = (scope.org_filter or {}).get("Organization") or (scope.org_filter or {}).get("organization") or ""
+    return "|".join([
+        report_type,
+        period.token,
+        period.start.isoformat(),
+        period.end.isoformat(),
+        str(campus or ""),
+        str(org),
+        str(scope.role),
+        str(scope.user_id),
+        str(scope.scope_owner_person_id or ""),
+        visible,
+        "super" if scope.is_super else "scoped",
+    ])
 
 PERIOD_TOKENS = [
     "today", "thisWeek", "thisMonth", "previous7", "previousWeek",
@@ -375,6 +399,10 @@ async def get_reporting_dashboard(
 ):
     scope = _organization_scope(scope, organization)
     resolved = _resolved_period(period, start_date, end_date)
+    cache_key = _report_cache_key(scope, "dashboard", resolved, campus)
+    cached = _report_cache.get(cache_key)
+    if cached and (time.monotonic() - cached[0]) < _REPORT_CACHE_TTL_SECONDS:
+        return cached[1]
     try:
         data, service_data, twelve_data, staff_intern_data = await asyncio.gather(
             _dashboard_data(scope, resolved, campus),
@@ -382,7 +410,9 @@ async def get_reporting_dashboard(
             _optional_dashboard_data("Twelve Tasks", _twelve_tasks_data(scope, resolved)),
             _optional_dashboard_data("Staff/Interns", _staff_intern_data(scope, resolved)),
         )
-        return dashboard_envelope(data, resolved, campus, service_data, twelve_data, staff_intern_data)
+        result = dashboard_envelope(data, resolved, campus, service_data, twelve_data)
+        _report_cache[cache_key] = (time.monotonic(), result)
+        return result
     except HTTPException:
         raise
     except Exception as exc:
@@ -404,9 +434,13 @@ async def get_report(
 ):
     scope = _organization_scope(scope, organization)
     resolved = _resolved_period(period, start_date, end_date)
-    return await _report_envelope(
-        report_type, scope, resolved, campus, session_id, actuals_service
-    )
+    cache_key = _report_cache_key(scope, report_type, resolved, campus)
+    cached = _report_cache.get(cache_key)
+    if cached and (time.monotonic() - cached[0]) < _REPORT_CACHE_TTL_SECONDS:
+        return cached[1]
+    result = await _report_envelope(report_type, scope, resolved, campus)
+    _report_cache[cache_key] = (time.monotonic(), result)
+    return result
 
 
 @router.get("/reports/cells_graph/leader/{leader_id}", responses=REPORT_ERROR_RESPONSES)
@@ -611,7 +645,10 @@ def _history_organization(scope: ReportScope, requested_organization: str | None
 
 def _history_query(scope: ReportScope, organization: str):
     query = supabase_admin.table("report_runs").select("*")
-    return query.eq("org", organization)
+    query = query.eq("org", organization)
+    if scope.visible_leader_ids is not None and scope.scope_owner_person_id:
+        query = query.eq("scope_owner_person_id", scope.scope_owner_person_id)
+    return query
 
 
 @router.post(
@@ -649,6 +686,7 @@ async def generate_report(
         "params": params,
         "payload": payload,
         "generated_by": scope.user_id,
+        "scope_owner_person_id": scope.scope_owner_person_id,
     }
     try:
         result = await asyncio.to_thread(
@@ -671,6 +709,8 @@ async def get_reporting_history(
 ):
     try:
         org = _history_organization(scope, organization)
+        if scope.visible_leader_ids is not None and not scope.scope_owner_person_id:
+            return []
         result = await asyncio.to_thread(lambda: _history_query(scope, org).order("created_at", desc=True).limit(limit).execute())
         return result.data or []
     except HTTPException:
@@ -688,6 +728,8 @@ async def get_reporting_history_item(
 ):
     try:
         org = _history_organization(scope, organization)
+        if scope.visible_leader_ids is not None and not scope.scope_owner_person_id:
+            raise HTTPException(status_code=404, detail="Report run not found")
         query = _history_query(scope, org).eq("id", run_id).limit(1)
         result = await asyncio.to_thread(lambda: query.execute())
         row = (result.data or [None])[0]

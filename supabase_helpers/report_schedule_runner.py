@@ -8,11 +8,8 @@ then generates and emails each report before recording the outcome.
 
 import asyncio
 import calendar as _calendar
-import csv
-import io
 import logging
 import os
-import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone, timedelta
 
@@ -123,8 +120,11 @@ def _is_due(schedule: dict, now_utc: datetime) -> bool:
     if not next_run:
         return _is_due_timeofday(schedule, now_utc)
     try:
-        return now_utc >= datetime.fromisoformat(next_run)
-    except (ValueError, TypeError):
+        run_at = datetime.fromisoformat(next_run.replace("Z", "+00:00"))
+        if run_at.tzinfo is None:
+            run_at = run_at.replace(tzinfo=timezone.utc)
+        return now_utc >= run_at
+    except (AttributeError, ValueError, TypeError):
         return False
 
 
@@ -166,8 +166,15 @@ def _generate_report(schedule: dict) -> bytes:
     Unsupported report_type or format = error status with a clear message,
     not an exception (caller should catch ValueError and record as error).
     """
-    from reporting_core.router import CATALOG_BY_TYPE, LEGACY_SCHEDULE_TYPES
+    from reporting_core.router import (
+        CATALOG_BY_TYPE,
+        LEGACY_SCHEDULE_TYPES,
+        _csv_content,
+        _report_envelope,
+        _xlsx_for_report,
+    )
     from reporting_core.periods import resolve_period
+    from reporting_core.scope import ReportScope, load_people_for_organization, visible_person_ids
 
     report_type = schedule.get("report_type", "")
     fmt = schedule.get("format", "pdf")
@@ -184,7 +191,10 @@ def _generate_report(schedule: dict) -> bytes:
     if not CATALOG_BY_TYPE[canonical].implemented:
         raise ValueError(f"Report '{canonical}' is not implemented.")
 
-    org = schedule.get("Organization", "")
+    org = str(schedule.get("Organization") or "").strip()
+    owner_id = str(schedule.get("scope_owner_person_id") or "").strip()
+    if not org or not owner_id:
+        raise ValueError("Scheduled reports require an organization and scope owner")
 
     # Determine period token based on frequency (the period that just ended)
     if schedule.get("frequency") == "daily":
@@ -197,166 +207,50 @@ def _generate_report(schedule: dict) -> bytes:
         period_token = "thisMonth"
 
     # Resolve period (this gives us start/end dates for the period that just ended)
-    try:
-        resolved = resolve_period(period_token, None, None)
-    except Exception:
-        resolved = resolve_period("thisMonth", None, None)
+    resolved = resolve_period(period_token, None, None)
 
     start, end = resolved.start.isoformat(), resolved.end.isoformat()
-
-    # Build org_filter
-    org_filter = {"Organization": org} if org else None
-
-    if fmt == "pdf":
-        from reporting_core.pdf_export import build_report_pdf
-        from reporting_core.router import _report_envelope
-        from reporting_core.scope import ReportScope
-
-        scope = ReportScope(org_filter, False, "admin", "", None)
-        coroutine = _report_envelope(canonical, scope, resolved, None)
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            envelope = asyncio.run(coroutine)
-        else:
-            with ThreadPoolExecutor(max_workers=1) as executor:
-                envelope = executor.submit(asyncio.run, coroutine).result()
-        return build_report_pdf(envelope)
-
-    if fmt == "xlsx":
-        from report_exports.training_exports import TRAINING_REPORT_TYPES, build_training_xlsx
-
-        if canonical in TRAINING_REPORT_TYPES:
-            return build_training_xlsx(
-                canonical,
-                org_filter,
-                start,
-                end,
-                visible_leader_ids=None,
-            )
-
-    # Select generator based on canonical report type
-    if canonical == "service_target":
-        from supabase_helpers.service_targets import sb_get_service_target_report
-
-        data = sb_get_service_target_report(
-            week=None, org_filter=org_filter, visible_leader_ids=None,
+    org_filter = {"Organization": org}
+    people = load_people_for_organization(org_filter)
+    visible_ids = visible_person_ids(owner_id, people)
+    if not visible_ids:
+        raise ValueError(
+            f"Schedule scope owner {owner_id!r} is not a person in organization {org!r}"
         )
-        total_target = sum(t.get("target_count", 0) for t in data.get("targets", []))
+    scope = ReportScope(org_filter, False, "leader", owner_id, visible_ids, owner_id)
 
-        class _Table:
-            def __init__(self, key, title, columns, rows):
-                self.key = key
-                self.title = title
-                self.columns = columns
-                self.rows = rows
-
-        class _Envelope:
-            def __init__(self, tables):
-                self.tables = tables
-
-        envelope = _Envelope([
-            _Table(
-                key="service_target",
-                title="Service Target",
-                columns=[
-                    {"label": "Leader", "key": "leader_name", "format": None},
-                    {"label": "Target", "key": "target_count", "format": "number"},
-                ],
-                rows=data.get("targets", []),
-            )
-        ])
-
+    async def generate() -> bytes:
+        envelope = await _report_envelope(canonical, scope, resolved, None)
         if fmt == "csv":
-            output = io.StringIO(newline="")
-            writer = csv.writer(output)
-            for t in envelope.tables:
-                writer.writerow([t.title])
-                writer.writerow([c["label"] for c in t.columns])
-                for row in t.rows:
-                    writer.writerow([row.get(c["key"]) for c in t.columns])
-            return output.getvalue().encode("utf-8")
-
+            return _csv_content(envelope).encode("utf-8")
         if fmt == "xlsx":
-            from openpyxl import Workbook
-            workbook = Workbook()
-            workbook.remove(workbook.active)
-            for t in envelope.tables:
-                sheet = workbook.create_sheet(title=t.key[:31] or "Report")
-                sheet.append([t.title])
-                sheet.append([c["label"] for c in t.columns])
-                for row in t.rows:
-                    sheet.append([row.get(c["key"]) for c in t.columns])
-            import io as _io
-            stream = _io.BytesIO()
-            workbook.save(stream)
-            return stream.getvalue()
+            if canonical in {"life_class", "school_of_leaders", "plan_40"}:
+                from report_exports.training_exports import build_training_xlsx
 
-    elif canonical == "school_cell":
-        from supabase_helpers.school_cell_report import build_school_cell_excel, sb_get_school_cell_report
+                return await asyncio.to_thread(
+                    build_training_xlsx, canonical, org_filter, start, end, visible_ids
+                )
+            if canonical == "staff_interns_youth":
+                from report_exports import build_report
+                from report_exports.staff_data import fetch_staff_report
 
-        if fmt == "xlsx":
-            return build_school_cell_excel(
-                org_filter=org_filter,
-                start_date=start,
-                end_date=end,
-                visible_leader_ids=None,
-            )
-        if fmt == "csv":
-            data = sb_get_school_cell_report(org_filter=org_filter, start=start, end=end, visible_leader_ids=None)
-            output = io.StringIO(newline="")
-            writer = csv.writer(output)
-            for t in data.get("tables", []):
-                writer.writerow([t["title"]])
-                writer.writerow([c["label"] for c in t.columns])
-                for row in t.get("rows", []):
-                    writer.writerow([row.get(c["key"]) for c in t.columns])
-            return output.getvalue().encode("utf-8")
+                data = await asyncio.to_thread(
+                    fetch_staff_report, org_filter, start, end, visible_ids
+                )
+                return await asyncio.to_thread(build_report, canonical, data)
+            return await _xlsx_for_report(canonical, scope, resolved, None, envelope)
+        if fmt == "pdf":
+            from reporting_core.pdf_export import build_report_pdf
 
-    elif canonical == "twelve_tasks":
-        from Reports.twelve_tasks import sb_get_twelve_tasks_report, export_twelve_tasks_xlsx
-        from reporting_core.periods import resolve_period
+            return await asyncio.to_thread(build_report_pdf, envelope)
+        raise ValueError(f"Unsupported format: '{fmt}'")
 
-        resolved = resolve_period("previous7", None, None)
-
-        if fmt == "xlsx":
-            report = sb_get_twelve_tasks_report(
-                resolved.token, org_filter, None, resolved.start, resolved.end, None, nullable_targets=False,
-            )
-            handle = tempfile.mktemp(suffix=".xlsx")
-            try:
-                export_twelve_tasks_xlsx(report, handle)
-                with open(handle, "rb") as f:
-                    result = f.read()
-                return result
-            finally:
-                if os.path.exists(handle):
-                    os.unlink(handle)
-        if fmt == "csv":
-            report = sb_get_twelve_tasks_report(resolved.token, org_filter, None, None, None, None, True)
-            output = io.StringIO(newline="")
-            writer = csv.writer(output)
-            writer.writerow(["Name", "This Week", "Target"])
-            for person in report.get("people", []):
-                writer.writerow([person.get("name", ""), person.get("this_week", 0), person.get("target", 0)])
-            return output.getvalue().encode("utf-8")
-
-    elif canonical == "cells_graph":
-        from supabase_helpers.excel_export import build_cells_excel
-
-        if fmt == "xlsx":
-            return build_cells_excel(
-                org_filter=org_filter,
-                start_date=start,
-                end_date=end,
-                visible_leader_ids=None,
-                campus=None,
-            )
-        if fmt == "csv":
-            return b""
-
-    # Fallback: generic attempt using _generic_xlsx pattern
-    raise ValueError(f"Report generation not fully wired for '{canonical}' format '{fmt}'")
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(generate())
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        return executor.submit(asyncio.run, generate()).result()
 
 
 def _schedule_run_date(schedule: dict):
@@ -392,7 +286,8 @@ def trigger_job(background_tasks: BackgroundTasks, body: dict = Body(...)):
 
 def run_due_schedules() -> dict:
     """Run active schedules due today in Johannesburg; intended for daily cron."""
-    today = datetime.now(SAST).date()
+    now_utc = datetime.now(timezone.utc)
+    today = now_utc.astimezone(SAST).date()
     try:
         schedules = report_schedules_helpers.list_all_active_schedules()
         print(f"Fetched {len(schedules)} active report schedules")

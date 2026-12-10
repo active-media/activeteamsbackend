@@ -12,6 +12,7 @@ from collections import defaultdict
 from datetime import date, datetime, time, timedelta, timezone
 from . import training_exports as T
 from .common import clean
+from reporting_core.scope import filter_rows_to_visible_people
 
 DONE = {"completed", "done", "closed", "finished"}
 STAFF_SERVICES = ("friday", "sunday")
@@ -217,19 +218,36 @@ def fetch_staff_report(org_filter, start, end, visible_leader_ids=None, category
     roster = T._select("twelve_tasks_tracked_people", "*", eq={"active": True})
     if org:
         roster = [r for r in roster if r.get("org") == org]
-    if visible_leader_ids is not None:
-        roster = [r for r in roster if str(r.get("person_id") or "") in visible_leader_ids]
     if category:
         roster = [r for r in roster if (r.get("category") or "").lower() == category.lower()]
     if not roster:
         return {"groups": []}
 
-    ids = sorted({r["person_id"] for r in roster})
-    leader_ids = sorted({r["leader12_id"] for r in roster})
-    people = T._select("People", "_id,Email,Name,Surname", in_={"_id": sorted(set(ids) | set(leader_ids))})
-    by_id = {p["_id"]: p for p in people}
+    from reporting_core.scope import load_people_for_organization
+
+    people = load_people_for_organization({"Organization": org} if org else None)
+    if visible_leader_ids is not None:
+        roster = filter_rows_to_visible_people(
+            roster,
+            {str(person_id) for person_id in visible_leader_ids},
+            people,
+            person_id_keys=("person_id",),
+            identity_keys=(),
+        )
+    if not roster:
+        return {"groups": []}
+
+    ids = sorted({str(r["person_id"]) for r in roster})
+    by_id = {}
+    for person in people:
+        for reference in (person.get("_id"), person.get("person_id")):
+            if reference:
+                by_id[str(reference)] = person
     email_of = {i: clean(by_id.get(i, {}).get("Email")).lower() for i in ids}
-    targets = {t["person_id"]: t["target"] for t in T._select("twelve_tasks_targets", "person_id,target", in_={"person_id": ids})}
+    targets = {
+        str(t["person_id"]): t["target"]
+        for t in T._select("twelve_tasks_targets", "person_id,target", in_={"person_id": ids})
+    }
 
     ps, pe, s, e = _window(start, end)
     tasks = T._select("Tasks", "status,completedAt,assignedfor,assigned_to_email,Organization",
@@ -256,9 +274,15 @@ def fetch_staff_report(org_filter, start, end, visible_leader_ids=None, category
     groups = defaultdict(list)
     for r in roster:
         pid = r["person_id"]
-        groups[r["leader12_id"]].append({"name": clean(r.get("display_name")) or pid, "previous": prev.get(pid, 0),
+        leader12_id = str(r.get("leader12_id") or "")
+        leader = by_id.get(leader12_id) or {}
+        if visible_leader_ids is not None and str(leader.get("_id") or "") not in visible_leader_ids:
+            leader12_id = "__within_scope__"
+        groups[leader12_id].append({"name": clean(r.get("display_name")) or pid, "previous": prev.get(pid, 0),
                                           "target": targets.get(pid, 0), "actual": cur.get(pid, 0)})
     def leader_name(lid):
+        if lid == "__within_scope__":
+            return "Within your scope"
         p = by_id.get(lid) or {}
         return clean(f"{p.get('Name', '')} {p.get('Surname', '')}") or "Unassigned"
     return {"groups": sorted(({"leader": leader_name(l), "rows": rows} for l, rows in groups.items()), key=lambda g: g["leader"].lower())}

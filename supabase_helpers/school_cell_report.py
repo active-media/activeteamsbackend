@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date
 from typing import Optional
 
-from supabase_helpers.supabase_connection import supabase
+from supabase_helpers.supabase_connection import supabase_admin as supabase
 
 
 def _period_range(start_date: str, end_date: str) -> tuple[str, str]:

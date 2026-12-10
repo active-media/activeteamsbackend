@@ -75,7 +75,7 @@ from pydantic import BaseModel
 # main.py.  Adjust the import paths if your project structure differs.
 from auth.utils import get_current_user
 from database import events_collection, people_collection, tasks_collection, db
-from supabase_helpers.supabase_connection import supabase  # synchronous Supabase client
+from supabase_helpers.supabase_connection import supabase_admin as supabase  # synchronous Supabase client (service role)
 from people import get_person_leader_fields, get_person_leaders
 
 logger = logging.getLogger(__name__)

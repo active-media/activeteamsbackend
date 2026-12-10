@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import date, datetime, timezone
 from typing import Optional
 
+from reporting_core.scope import filter_rows_to_visible_people, load_people_for_organization
 from fastapi import HTTPException
 
 from supabase_helpers.supabase_connection import supabase_admin as supabase
@@ -35,6 +36,7 @@ def sb_upsert_service_target(
 
     data = {
         "leader_name": leader_name or "",
+        "person_id": person_id,
         "target_count": target_count,
         "email": email,
         "organization": org_value,
@@ -70,6 +72,15 @@ def sb_list_service_targets(
         query = query.eq("week_identifier", week)
 
     rows = query.execute().data or []
+    if visible_leader_ids is not None:
+        people = load_people_for_organization(org_filter)
+        rows = filter_rows_to_visible_people(
+            rows,
+            {str(person_id) for person_id in visible_leader_ids},
+            people,
+            person_id_keys=("person_id",),
+            identity_keys=("leader_name",),
+        )
     for r in rows:
         r.setdefault("actual_count", 0)  # TODO: wire real check-in counts
     return rows

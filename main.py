@@ -97,6 +97,12 @@ from Reports.twelve_tasks import (
 from Reports.reports_routes import router as reports_router
 from reporting_core.router import router as reporting_router
 from reporting_core.router import CATALOG_BY_TYPE, LEGACY_SCHEDULE_TYPES
+from reporting_core.scope import (
+    ReportScope,
+    filter_rows_to_visible_people,
+    get_report_scope,
+    load_people_for_organization,
+)
 from reporting_core.schemas import ReportScheduleCreate, ReportScheduleRecord, ReportScheduleUpdate
 from supabase_helpers.service_targets import (
     sb_upsert_service_target,
@@ -157,19 +163,6 @@ def _build_stats_org_filter(current_user: dict) -> Optional[dict]:
         return None
     return {"Organization": org, "org_id": current_user.get("org_id")}
 
-
-def _build_stats_user_scope(current_user: dict) -> dict:
-    name = str(current_user.get("name") or "").strip()
-    surname = str(current_user.get("surname") or "").strip()
-    return {
-        "role": current_user.get("role"),
-        "email": current_user.get("email"),
-        "name": f"{name} {surname}".strip(),
-        "is_super": bool(
-            current_user.get("is_supreme_admin")
-            or str(current_user.get("role", "")).lower() == "super_admin"
-        ),
-    }
 
 def get_org_from_user(current_user: dict):
     if current_user.get("role") == "super_admin":
@@ -8679,8 +8672,13 @@ async def create_report_schedule(payload: ReportScheduleCreate, current_user: di
     organization = current_user.get("Organization") or current_user.get("organization")
     if not organization:
         raise HTTPException(status_code=403, detail="Organization not associated with user")
+    owner_id = payload.scope_owner_person_id.strip()
+    people = await asyncio.to_thread(load_people_for_organization, {"Organization": organization})
+    if not any(str(person.get("_id") or "").strip() == owner_id for person in people):
+        raise HTTPException(status_code=422, detail="Schedule owner must belong to the selected organization")
     created_by = current_user.get("_id") or current_user.get("id")
     schedule_payload = payload.model_dump(exclude_unset=True)
+    schedule_payload["scope_owner_person_id"] = owner_id
     schedule_payload["report_type"] = _legacy_schedule_type(schedule_payload["report_type"])
     try:
         schedule = await asyncio.to_thread(
@@ -8697,6 +8695,12 @@ async def update_report_schedule(schedule_id: str, payload: ReportScheduleUpdate
     if not organization:
         raise HTTPException(status_code=403, detail="Organization not associated with user")
     schedule_payload = payload.model_dump(exclude_unset=True)
+    if schedule_payload.get("scope_owner_person_id") is not None:
+        owner_id = schedule_payload["scope_owner_person_id"].strip()
+        people = await asyncio.to_thread(load_people_for_organization, {"Organization": organization})
+        if not any(str(person.get("_id") or "").strip() == owner_id for person in people):
+            raise HTTPException(status_code=422, detail="Schedule owner must belong to the selected organization")
+        schedule_payload["scope_owner_person_id"] = owner_id
     if schedule_payload.get("report_type"):
         schedule_payload["report_type"] = _legacy_schedule_type(schedule_payload["report_type"])
     try:
@@ -11304,6 +11308,7 @@ async def get_all_users(
             query,
             {
                 "_id": 1,
+                "person_id": 1,
                 "name": 1,
                 "surname": 1,
                 "email": 1,
@@ -11324,11 +11329,22 @@ async def get_all_users(
         ).skip(skip).limit(limit).sort("created_at", -1)
         
         users_raw = await cursor.to_list(length=limit)
+        people = await asyncio.to_thread(
+            load_people_for_organization,
+            {"Organization": org_filter} if org_filter else None,
+        )
+        person_record_ids = {
+            str(person.get("person_id")): str(person.get("_id"))
+            for person in people
+            if person.get("person_id") and person.get("_id")
+        }
         
         users = []
         for user in users_raw:
             users.append({
                 "id": str(user["_id"]),
+                "person_id": str(user["person_id"]) if user.get("person_id") else None,
+                "person_record_id": person_record_ids.get(str(user.get("person_id") or "")),
                 "name": user.get("name", ""),
                 "surname": user.get("surname", ""),
                 "email": user.get("email", ""),
@@ -13109,19 +13125,16 @@ EXCLUDED_TASK_TYPES_FROM_COMPLETED = ["no answer", "Awaiting Call"]
 async def get_stats_cells(
     start_date: date = Query(...),
     end_date: date = Query(...),
-    current_user: dict = Depends(get_current_user),
+    scope: ReportScope = Depends(get_report_scope),
 ):
-    org_filter = _build_stats_org_filter(current_user)
-    is_super = current_user.get("is_supreme_admin") or str(current_user.get("role", "")).lower() == "super_admin"
-    if org_filter is None and not is_super:
-        raise HTTPException(status_code=403, detail="Organization not associated with user")
     try:
         return await asyncio.to_thread(
             sb_get_stats_cells,
             start_date.isoformat(),
             end_date.isoformat(),
-            org_filter,
-            _build_stats_user_scope(current_user),
+            scope.org_filter,
+            None,
+            scope.visible_leader_ids,
         )
     except Exception as e:
         traceback.print_exc()
@@ -13132,19 +13145,16 @@ async def get_stats_cells(
 async def get_stats_calendar_events(
     start_date: date = Query(...),
     end_date: date = Query(...),
-    current_user: dict = Depends(get_current_user),
+    scope: ReportScope = Depends(get_report_scope),
 ):
-    org_filter = _build_stats_org_filter(current_user)
-    is_super = current_user.get("is_supreme_admin") or str(current_user.get("role", "")).lower() == "super_admin"
-    if org_filter is None and not is_super:
-        raise HTTPException(status_code=403, detail="Organization not associated with user")
     try:
         return await asyncio.to_thread(
             sb_get_stats_calendar_events,
             start_date.isoformat(),
             end_date.isoformat(),
-            org_filter,
-            _build_stats_user_scope(current_user),
+            scope.org_filter,
+            None,
+            scope.visible_leader_ids,
         )
     except Exception as e:
         traceback.print_exc()
@@ -13160,27 +13170,23 @@ async def get_dashboard_comprehensive(
     limit: int = Query(100, ge=1, le=1000),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
-    current_user: dict = Depends(get_current_user),
+    scope: ReportScope = Depends(get_report_scope),
 ):
-    org_name = current_user.get("Organization")
-    if not org_name and current_user.get("role") != "super_admin":
-        raise HTTPException(status_code=403, detail="Organization not associated with user")
-
     if period == "custom" and (not start_date or not end_date):
         raise HTTPException(
             status_code=422,
             detail="start_date and end_date are required for a custom range",
         )
 
-    org_filter = _build_stats_org_filter(current_user)
     try:
         return await asyncio.to_thread(
             sb_get_dashboard_comprehensive,
             period,
             limit,
-            org_filter,
+            scope.org_filter,
             start_date,
             end_date,
+            scope.visible_leader_ids,
         )
     except Exception as e:
         traceback.print_exc()
@@ -13194,11 +13200,15 @@ async def get_dashboard_comprehensive(
 @app.get("/stats/twelve-tasks")
 async def get_twelve_tasks_report(
     period: str = Query("thisWeek", pattern="^(today|thisWeek|thisMonth|previousWeek|previousMonth)$"),
-    current_user: dict = Depends(get_current_user),
+    scope: ReportScope = Depends(get_report_scope),
 ):
-    org_filter = _build_stats_org_filter(current_user)
     try:
-        return await asyncio.to_thread(sb_get_twelve_tasks_report, period, org_filter)
+        return await asyncio.to_thread(
+            sb_get_twelve_tasks_report,
+            period,
+            scope.org_filter,
+            visible_leader_ids=scope.visible_leader_ids,
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error fetching Twelve Tasks report: {str(e)}")
 
@@ -13208,11 +13218,16 @@ async def get_twelve_tasks_report(
 async def get_school_cell_report(
     start_date: str = Query(...),
     end_date: str = Query(...),
-    current_user: dict = Depends(get_current_user),
+    scope: ReportScope = Depends(get_report_scope),
 ):
-    org_filter = _build_stats_org_filter(current_user)
     try:
-        return await asyncio.to_thread(sb_get_school_cell_report, org_filter, start_date, end_date)
+        return await asyncio.to_thread(
+            sb_get_school_cell_report,
+            scope.org_filter,
+            start_date,
+            end_date,
+            scope.visible_leader_ids,
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error fetching School Cell report: {str(e)}")
 
@@ -13221,11 +13236,16 @@ async def get_school_cell_report(
 async def export_school_cell_excel(
     start_date: str = Query(...),
     end_date: str = Query(...),
-    current_user: dict = Depends(get_current_user),
+    scope: ReportScope = Depends(get_report_scope),
 ):
-    org_filter = _build_stats_org_filter(current_user)
     try:
-        excel_bytes = await asyncio.to_thread(build_school_cell_excel, org_filter, start_date, end_date)
+        excel_bytes = await asyncio.to_thread(
+            build_school_cell_excel,
+            scope.org_filter,
+            start_date,
+            end_date,
+            scope.visible_leader_ids,
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"School Cell Excel generation failed: {str(e)}")
 
@@ -13266,11 +13286,17 @@ async def create_or_update_service_target(
 @app.get("/service-targets")
 async def list_service_targets(
     week: Optional[str] = Query(None),
-    current_user: dict = Depends(get_current_user),
+    scope: ReportScope = Depends(get_report_scope),
 ):
-    org_filter = _build_stats_org_filter(current_user)
     try:
-        return {"targets": await asyncio.to_thread(sb_list_service_targets, week, org_filter)}
+        return {
+            "targets": await asyncio.to_thread(
+                sb_list_service_targets,
+                week,
+                scope.org_filter,
+                scope.visible_leader_ids,
+            )
+        }
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error fetching service targets: {str(e)}")
 
@@ -13296,11 +13322,15 @@ async def delete_service_target(
 @app.get("/stats/service-target-report")
 async def get_service_target_report(
     week: Optional[str] = Query(None),
-    current_user: dict = Depends(get_current_user),
+    scope: ReportScope = Depends(get_report_scope),
 ):
-    org_filter = _build_stats_org_filter(current_user)
     try:
-        return await asyncio.to_thread(sb_get_service_target_report, week, org_filter)
+        return await asyncio.to_thread(
+            sb_get_service_target_report,
+            week,
+            scope.org_filter,
+            scope.visible_leader_ids,
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error fetching service target report: {str(e)}")
 
@@ -13313,15 +13343,15 @@ async def get_dashboard_quick_stats(
         "today",
         pattern="^(today|thisWeek|thisMonth|previous7|previousWeek|previousMonth)$",
     ),
-    current_user: dict = Depends(get_current_user),
+    scope: ReportScope = Depends(get_report_scope),
 ):
-    org_name = current_user.get("Organization")
-    if not org_name and current_user.get("role") != "super_admin":
-        raise HTTPException(status_code=403, detail="Organization not associated with user")
- 
-    org_filter = _build_stats_org_filter(current_user)
     try:
-        return await asyncio.to_thread(sb_get_dashboard_quick, period, org_filter)
+        return await asyncio.to_thread(
+            sb_get_dashboard_quick,
+            period,
+            scope.org_filter,
+            scope.visible_leader_ids,
+        )
     except Exception as e:
         traceback.print_exc()
         raise HTTPException(status_code=500, detail=f"Error fetching quick stats: {str(e)}")
@@ -13332,7 +13362,7 @@ async def get_dashboard_quick_stats(
 async def export_cells_excel(
     start_date: str = Query(..., description="Start date YYYY-MM-DD"),
     end_date:   str = Query(..., description="End date   YYYY-MM-DD"),
-    current_user: dict = Depends(get_current_user),
+    scope: ReportScope = Depends(get_report_scope),
 ):
     """
     Stream a Cells Attendance .xlsx workbook for the given date range.
@@ -13344,11 +13374,13 @@ async def export_cells_excel(
     from supabase_helpers.excel_export import build_cells_excel
     from fastapi.responses import StreamingResponse
  
-    org_filter = _build_stats_org_filter(current_user)
- 
     try:
         excel_bytes = await asyncio.to_thread(
-            build_cells_excel, org_filter, start_date, end_date
+            build_cells_excel,
+            scope.org_filter,
+            start_date,
+            end_date,
+            scope.visible_leader_ids,
         )
     except Exception as exc:
         # Log the full traceback so it appears in the server console
@@ -14375,19 +14407,23 @@ async def get_service_targets(
     org: Optional[str] = Query(None),
     person_id: Optional[str] = Query(None),
     target_type: Optional[str] = Query(None),
-    current_user: dict = Depends(get_current_user),
+    scope: ReportScope = Depends(get_report_scope),
 ):
     """
     List service targets, optionally filtered by week, person, or type.
     """
-    org_filter = None
-    if org:
-        org_filter = {'Organization': org}
-    elif current_user:
-        org_filter = _build_target_org_filter(current_user)
-    result = sb_list_service_targets(
+    own_org = (scope.org_filter or {}).get("Organization")
+    if scope.is_super:
+        org_filter = {"Organization": org} if org else None
+    else:
+        if org and org.casefold() != str(own_org or "").casefold():
+            raise HTTPException(status_code=403, detail="Cannot access targets for another organization")
+        org_filter = scope.org_filter
+    result = await asyncio.to_thread(
+        sb_list_service_targets,
         week=week,
         org_filter=org_filter,
+        visible_leader_ids=scope.visible_leader_ids,
         person_id=person_id,
         target_type=target_type,
     )
@@ -14424,25 +14460,18 @@ async def get_twelve_tasks_targets(
     week: Optional[str] = Query(None),
     person_id: Optional[str] = Query(None),
     org: Optional[str] = Query(None),
-    current_user: dict = Depends(get_current_user),
+    scope: ReportScope = Depends(get_report_scope),
 ):
     """
     List Twelve Tasks targets, optionally filtered by week or person.
     """
-    org_filter = _build_target_org_filter(current_user)
-    if org_filter is None:
-        is_super = (
-            current_user.get('is_supreme_admin')
-            or current_user.get('role') in {'super_admin', 'supreme_admin'}
-        )
-        if is_super and org:
-            org_filter = {'Organization': org}
-        elif not is_super:
-            organization = current_user.get('Organization') or current_user.get('organization')
-            if organization:
-                org_filter = {'Organization': organization}
-            else:
-                raise HTTPException(status_code=403, detail='Organization not associated with user')
+    own_org = (scope.org_filter or {}).get("Organization")
+    if scope.is_super:
+        org_filter = {"Organization": org} if org else None
+    else:
+        if org and org.casefold() != str(own_org or "").casefold():
+            raise HTTPException(status_code=403, detail="Cannot access targets for another organization")
+        org_filter = scope.org_filter
     query = supabase.table('twelve_tasks_targets').select('*')
     if org_filter:
         query = query.eq('organization', org_filter.get('Organization'))
@@ -14452,6 +14481,15 @@ async def get_twelve_tasks_targets(
         query = query.eq('person_id', person_id)
     result = query.execute()
     targets = result.data or []
+    if scope.visible_leader_ids is not None:
+        people = await asyncio.to_thread(load_people_for_organization, org_filter)
+        targets = filter_rows_to_visible_people(
+            targets,
+            scope.visible_leader_ids,
+            people,
+            person_id_keys=("person_id",),
+            identity_keys=(),
+        )
     actuals = {}
     if week and targets:
         target_person_ids = [str(row.get('person_id')) for row in targets if row.get('person_id')]
