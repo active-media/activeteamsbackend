@@ -80,10 +80,10 @@ SAST = timezone(timedelta(hours=2))  # South Africa has no DST
 DOW_MAP = {"monday": 0, "tuesday": 1, "wednesday": 2, "thursday": 3,
            "friday": 4, "saturday": 5, "sunday": 6}
 
-    if not partial or field_present("scope_owner_person_id"):
-        owner_id = payload.get("scope_owner_person_id")
-        if not isinstance(owner_id, str) or not owner_id.strip():
-            raise ReportScheduleValidationError("scope_owner_person_id is required")
+    # if not partial or field_present("scope_owner_person_id"):
+    #     owner_id = payload.get("scope_owner_person_id")
+    #     if not isinstance(owner_id, str) or not owner_id.strip():
+    #         raise ReportScheduleValidationError("scope_owner_person_id is required")
 
 
 def _parse_time(time_str: str) -> tuple[int, int]:
