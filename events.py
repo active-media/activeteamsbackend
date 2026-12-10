@@ -1124,7 +1124,7 @@ async def get_other_events(
         else:
             fetched_other_events = supabase.rpc("get_global_events",{}).execute().data
 
-        # print("fetched events",fetched_other_events)
+        print("fetched events",fetched_other_events)
         fetched_event_ids = [ 
             event.get("event_id") for event in fetched_other_events
         ]
@@ -1144,22 +1144,33 @@ async def get_other_events(
         start_str = three_weeks_ago.strftime("%Y-%m-%d")
         end_str = ref.strftime("%Y-%m-%d")
 
-        sessions =[]
-        if status: 
-            sessions=(supabase.table("event_sessions")
+        session_query = (
+            supabase.table("event_sessions")
             .select("*")
-            # .gte("session_date", start_str).lte("session_date", end_str)
             .in_("event_id", [str(i) for i in fetched_event_ids])
-            .eq("status",status).execute().data
-
+        )
+        if status:
+            session_query = session_query.eq("status", status)
+        if start_date and end_date:
+            try:
+                start_day = date.fromisoformat(start_date)
+                end_day = date.fromisoformat(end_date)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail="start_date and end_date must use YYYY-MM-DD",
+                ) from exc
+            if end_day < start_day:
+                raise HTTPException(
+                    status_code=400,
+                    detail="end_date must be on or after start_date",
+                )
+            session_query = (
+                session_query
+                .gte("session_date", start_date)
+                .lte("session_date", end_date)
             )
-        else:
-            sessions = (supabase.table("event_sessions")
-            .select("*")
-            # .gte("session_date", start_str).lte("session_date", end_str)
-            .in_("event_id", [str(i) for i in fetched_event_ids])
-            .execute().data
-            )
+        sessions = session_query.execute().data or []
         if not isTicketed:
             general_events = []
             for session in sessions:
@@ -1275,6 +1286,8 @@ async def get_other_events(
         }
         
 
+    except HTTPException:
+        raise
     except Exception as e:
         print(f"ERROR in /eventsdata: {e}")
         import traceback
@@ -3314,10 +3327,10 @@ async def create_consolidation(
         def normalize_leader_path(person: dict) -> str | None:
             # 1. Safely retrieve the leader path using your fallback chain
             raw_path = (
-                person.get("LeaderPath[3]")
-                or person.get("LeaderPath[2]")
-                or person.get("LeaderPath[1]")
-                or person.get("LeaderPath[0]")
+                # person.get("LeaderPath[3]")
+                # or person.get("LeaderPath[2]")
+                person.get("LeaderPath[1]")
+                # or person.get("LeaderPath[0]")
             )
 
             if raw_path is None:
