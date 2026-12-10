@@ -3475,7 +3475,7 @@ async def create_consolidation(
             "taskType": consolidation.task_type,
             "description": description,
             "status": "open",
-            "assignedfor": leader_details["full_name"] if leader_details.get("full_name") else None,
+            "assignedfor": leader_details["email"] if leader_details.get("email") else None,
             "assigned_to_email": leader_details["email"] if leader_details.get("email") else None,
             "assigned_to_user_id": leader_details["_id"] if leader_details.get("_id") else None,
             "leader_assigned": leader_details["full_name"] if leader_details.get("full_name") else None,

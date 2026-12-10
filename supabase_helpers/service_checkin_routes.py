@@ -75,7 +75,7 @@ from pydantic import BaseModel
 # main.py.  Adjust the import paths if your project structure differs.
 from auth.utils import get_current_user
 from database import events_collection, people_collection, tasks_collection, db
-from supabase_helpers.supabase_connection import supabase_admin as supabase  # synchronous Supabase client (service role)
+from supabase_helpers.supabase_connection import supabase  # synchronous Supabase client
 from people import get_person_leader_fields, get_person_leaders
 
 logger = logging.getLogger(__name__)
@@ -535,7 +535,6 @@ async def service_checkin_person(
                 )
                 .execute()
             )
-
             attendee_record = insert_resp2.data[0] if insert_resp2.data else {}
             update_res =supabase.table("event_sessions").update(
                 {"new_people_total": session.get("new_people_total", 0) + 1,
