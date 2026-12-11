@@ -20,7 +20,6 @@ from supabase_helpers import report_schedules as report_schedules_helpers
 from supabase_helpers.report_schedule_runner import run_due_schedules
 from supabase_helpers.supabase_client import supabase
 from supabase_helpers.supabase_connection import supabase_auth as supabase_anon, supabase_admin
-from supabase_helpers.supabase_connection import supabase as supabase_anon, supabase_admin
 from auth.email_utils import send_reset_email
 from typing import List, Optional, Dict
 from collections import Counter

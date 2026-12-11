@@ -1,9 +1,5 @@
 #POPULATING DATA SCRIPTS
-<<<<<<< HEAD
 from supabase_helpers.supabase_connection import supabase_admin as supabase
-=======
-from supabase_helpers.supabase_connection import supabase
->>>>>>> master
 
 async def update_event_table():
     people= []
