@@ -31,17 +31,11 @@ def client(monkeypatch):
     app.router.on_shutdown = []
     app.router.lifespan_context = empty_lifespan
     app.dependency_overrides.clear()
-<<<<<<< HEAD
     reporting_routes._report_cache.clear()
     with TestClient(app, raise_server_exceptions=False) as test_client:
         yield test_client
     app.dependency_overrides.clear()
     reporting_routes._report_cache.clear()
-=======
-    with TestClient(app, raise_server_exceptions=False) as test_client:
-        yield test_client
-    app.dependency_overrides.clear()
->>>>>>> master
     app.router.on_startup = original_startup
     app.router.on_shutdown = original_shutdown
     app.router.lifespan_context = original_lifespan
@@ -326,23 +320,17 @@ def test_cells_export_fetcher_applies_campus_and_dates(monkeypatch):
             self.rows = rows
             self.filters = {}
             self.select_query = None
-<<<<<<< HEAD
             self.start = None
             self.end = None
-=======
->>>>>>> master
 
         def select(self, query):
             self.select_query = query
             return self
 
-<<<<<<< HEAD
         def eq(self, key, value):
             self.filters.setdefault("eq", {})[key] = value
             return self
 
-=======
->>>>>>> master
         def gte(self, key, value):
             self.filters["gte"] = (key, value)
             return self
@@ -351,7 +339,6 @@ def test_cells_export_fetcher_applies_campus_and_dates(monkeypatch):
             self.filters["lte"] = (key, value)
             return self
 
-<<<<<<< HEAD
         def in_(self, key, values):
             self.filters["in"] = (key, values)
             return self
@@ -387,20 +374,10 @@ def test_cells_export_fetcher_applies_campus_and_dates(monkeypatch):
         {"session_date": "2025-02-03", "week_identifier": "2025-W06", "checked_in_count": 20, "event_id": "south"},
         {"session_date": "2025-02-03", "week_identifier": "2025-W06", "checked_in_count": 30, "event_id": "other-org"},
         {"session_date": "2025-03-03", "week_identifier": "2025-W10", "checked_in_count": 40, "event_id": "north"},
-=======
-        def execute(self):
-            return FakeResult(self.rows)
-
-    rows = [
-        {"session_date": "2025-02-03", "week_identifier": "2025-W06", "checked_in_count": 10, "event_id": "north", "events": {"event_type_name": "Cells", "Organization": "Example Org", "location": "North", "event_leader": "Alex Leader"}},
-        {"session_date": "2025-02-03", "week_identifier": "2025-W06", "checked_in_count": 20, "event_id": "south", "events": {"event_type_name": "Cells", "Organization": "Example Org", "location": "South", "event_leader": "Alex Leader"}},
-        {"session_date": "2025-02-03", "week_identifier": "2025-W06", "checked_in_count": 30, "event_id": "other-org", "events": {"event_type_name": "Cells", "Organization": "Other Org", "location": "North", "event_leader": "Alex Leader"}},
->>>>>>> master
     ]
 
     class Supabase:
         def __init__(self):
-<<<<<<< HEAD
             self.queries = {
                 "events": Query(events),
                 "event_sessions": Query(sessions),
@@ -413,26 +390,13 @@ def test_cells_export_fetcher_applies_campus_and_dates(monkeypatch):
     monkeypatch.setattr("supabase_helpers.supabase_connection.supabase", supabase)
     monkeypatch.setattr("supabase_helpers.supabase_connection.supabase_admin", supabase)
     monkeypatch.setattr("supabase_helpers.excel_export.supabase", supabase)
-=======
-            self.query = Query(rows)
-
-        def table(self, _name):
-            return self.query
-
-    supabase = Supabase()
-    monkeypatch.setattr("supabase_helpers.supabase_connection.supabase", supabase)
->>>>>>> master
 
     result = excel_export._get_weekly_cells_data(
         {"Organization": "Example Org"}, "2025-02-01", "2025-02-28", campus="North"
     )
 
     assert [row["event_id"] for row in result] == ["north"]
-<<<<<<< HEAD
     assert "event_leader_email" in supabase.queries["events"].select_query
-=======
-    assert "events!event_sessions_event_id_fkey!inner(" in supabase.query.select_query
->>>>>>> master
 
 
 class FakeResult:
@@ -502,10 +466,7 @@ def test_generated_history_is_saved_scoped_and_fetchable(client, admin_scope, mo
     run_id = fake_history.rows[0]["id"]
     assert generated.json()["id"] == run_id
     assert fake_history.rows[0]["org"] == "Example Org"
-<<<<<<< HEAD
     assert fake_history.rows[0]["scope_owner_person_id"] is None
-=======
->>>>>>> master
     assert client.get("/reporting/history").status_code == 200
     assert client.get(f"/reporting/history/{run_id}").status_code == 200
     assert fake_history.read_filters == [
@@ -519,7 +480,6 @@ def test_generated_history_is_saved_scoped_and_fetchable(client, admin_scope, mo
     assert fake_history.read_filters[-1] == {"org": "Other Org", "id": run_id}
 
 
-<<<<<<< HEAD
 def test_leader_history_is_owner_scoped_and_hides_legacy_runs(client, monkeypatch):
     set_scope(ReportScope(
         {"Organization": "Example Org"},
@@ -559,8 +519,6 @@ def test_leader_history_is_owner_scoped_and_hides_legacy_runs(client, monkeypatc
     )
 
 
-=======
->>>>>>> master
 def test_history_list_preserves_cross_organization_403(client, admin_scope):
     set_scope(admin_scope)
 

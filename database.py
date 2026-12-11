@@ -6,11 +6,7 @@ from typing import Any, Dict, List, Optional
 from dotenv import load_dotenv
 from motor.motor_asyncio import AsyncIOMotorClient
 
-<<<<<<< HEAD
 from supabase_helpers.supabase_connection import supabase_admin as supabase
-=======
-from supabase_helpers.supabase_connection import supabase
->>>>>>> master
 
 load_dotenv()
 

@@ -13,11 +13,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from urllib.parse import unquote
 from database import db, events_collection, people_collection, users_collection, tasks_collection ,tasktypes_collection,consolidations_collection, organizations_collection, org_config_collection
 from auth.utils import hash_password, verify_password, get_next_occurrence_single, parse_time_string, get_leader_cell_name_async, create_access_token, decode_access_token , task_type_serializer, get_current_user 
-<<<<<<< HEAD
 from supabase_helpers.supabase_connection import supabase_admin as supabase
-=======
-from supabase_helpers.supabase_connection import supabase
->>>>>>> master
 import os
 from supabase import Client
 from uuid import UUID
@@ -569,11 +565,7 @@ async def get_cell_events(
         personal_cells_params = {
             "p_event_type_id": event_type_id,
             "p_person_id": current_user.get("person_id"),
-<<<<<<< HEAD
             "p_full_name":f"{current_user.get('name')} {current_user.get('surname')}",
-=======
-            "p_full_name":f"{current_user.get("name")} {current_user.get("surname")}",
->>>>>>> master
             "p_leader_email": user_email
         }
         

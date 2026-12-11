@@ -12990,9 +12990,14 @@ async def get_stats_cells(
             None,
             scope.visible_leader_ids,
         )
+    except Exception as e:
         traceback.print_exc()
         raise HTTPException(status_code=500, detail=f"Error fetching Stats cells: {str(e)}")
 
+
+@app.get("/stats/calendar-events")
+async def get_stats_calendar_events(
+    start_date: date = Query(...),
     end_date: date = Query(...),
     scope: ReportScope = Depends(get_report_scope),
 ):
@@ -14258,28 +14263,23 @@ async def get_service_targets(
     target_type: Optional[str] = Query(None),
     scope: ReportScope = Depends(get_report_scope),
 ):
-    """
-    List service targets, optionally filtered by week, person, or type.
-    """
-<<<<<<< HEAD
+    """List service targets, optionally filtered by week, person, or type."""
     own_org = (scope.org_filter or {}).get("Organization")
     if scope.is_super:
         org_filter = {"Organization": org} if org else None
         if org and org.casefold() != str(own_org or "").casefold():
             raise HTTPException(status_code=403, detail="Cannot access targets for another organization")
+    else:
         org_filter = scope.org_filter
+        if org and org.casefold() != str(own_org or "").casefold():
+            raise HTTPException(status_code=403, detail="Cannot access targets for another organization")
     result = await asyncio.to_thread(
         sb_list_service_targets,
         week=week,
         org_filter=org_filter,
         visible_leader_ids=scope.visible_leader_ids,
-=======
-    org_filter = None
-    if org:
-        org_filter = {'Organization': org}
-        'status': 'success',
-        'targets': result,
-    }
+    )
+    return {"status": "success", "targets": result}
 
 @app.get('/targets/available-weeks', response_model=dict)
 async def get_available_weeks(
@@ -14309,16 +14309,9 @@ async def get_twelve_tasks_targets(
     week: Optional[str] = Query(None),
     person_id: Optional[str] = Query(None),
     org: Optional[str] = Query(None),
-<<<<<<< HEAD
     scope: ReportScope = Depends(get_report_scope),
-=======
-    current_user: dict = Depends(get_current_user),
->>>>>>> master
 ):
-    """
-    List Twelve Tasks targets, optionally filtered by week or person.
-    """
-<<<<<<< HEAD
+    """List Twelve Tasks targets, optionally filtered by week or person."""
     own_org = (scope.org_filter or {}).get("Organization")
     if scope.is_super:
         org_filter = {"Organization": org} if org else None
@@ -14326,22 +14319,7 @@ async def get_twelve_tasks_targets(
         if org and org.casefold() != str(own_org or "").casefold():
             raise HTTPException(status_code=403, detail="Cannot access targets for another organization")
         org_filter = scope.org_filter
-=======
-    org_filter = _build_target_org_filter(current_user)
-    if org_filter is None:
-        is_super = (
-            current_user.get('is_supreme_admin')
-            or current_user.get('role') in {'super_admin', 'supreme_admin'}
-        )
-        if is_super and org:
-            org_filter = {'Organization': org}
-        elif not is_super:
-            organization = current_user.get('Organization') or current_user.get('organization')
-            if organization:
-                org_filter = {'Organization': organization}
-            else:
-                raise HTTPException(status_code=403, detail='Organization not associated with user')
->>>>>>> master
+
     query = supabase.table('twelve_tasks_targets').select('*')
     if org_filter:
         query = query.eq('organization', org_filter.get('Organization'))
@@ -14349,20 +14327,8 @@ async def get_twelve_tasks_targets(
         query = query.eq('week_identifier', week)
     if person_id:
         query = query.eq('person_id', person_id)
-    result = query.execute()
-    targets = result.data or []
-<<<<<<< HEAD
-    if scope.visible_leader_ids is not None:
-        people = await asyncio.to_thread(load_people_for_organization, org_filter)
-        targets = filter_rows_to_visible_people(
-            targets,
-            scope.visible_leader_ids,
-            people,
-            person_id_keys=("person_id",),
-            identity_keys=(),
-        )
-=======
->>>>>>> master
+
+    targets = query.execute().data or []
     actuals = {}
     if week and targets:
         target_person_ids = [str(row.get('person_id')) for row in targets if row.get('person_id')]
@@ -14371,6 +14337,7 @@ async def get_twelve_tasks_targets(
             org_filter=org_filter,
             person_ids=target_person_ids,
         )
+
     transformed = []
     for row in targets:
         transformed.append({
@@ -14383,10 +14350,7 @@ async def get_twelve_tasks_targets(
             'updated_by': row.get('updated_by'),
             'updated_at': row.get('updated_at'),
         })
-    return {
-        'status': 'success',
-        'targets': transformed
-    }
+    return {'status': 'success', 'targets': transformed}
 
 @app.post('/targets/default-twelve-tasks', response_model=dict)
 async def set_default_twelve_tasks_target(
