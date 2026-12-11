@@ -73,77 +73,63 @@ def _validate_schedule_payload(payload: dict, partial: bool = False) -> None:
         recipients = payload.get("recipients")
         if not recipients or not isinstance(recipients, list):
             raise ReportScheduleValidationError("recipients must be a non-empty list of email addresses")
+import calendar
+UTC = timezone.utc
+SAST = timezone(timedelta(hours=2))  # South Africa has no DST
+
+DOW_MAP = {"monday": 0, "tuesday": 1, "wednesday": 2, "thursday": 3,
+           "friday": 4, "saturday": 5, "sunday": 6}
+
+    # if not partial or field_present("scope_owner_person_id"):
+    #     owner_id = payload.get("scope_owner_person_id")
+    #     if not isinstance(owner_id, str) or not owner_id.strip():
+    #         raise ReportScheduleValidationError("scope_owner_person_id is required")
 
 
-def compute_next_run(schedule: dict, after_utc: datetime) -> str:
-    """
-    Compute the next run_at timestamp in UTC ISO format based on schedule
-    frequency and time_of_day. after_utc is the just-completed run time in UTC.
-    """
-    freq = schedule.get("frequency", "daily")
-    time_str = schedule.get("time_of_day", "00:00")  # 'HH:MM' or 'HH:MM:SS'
-    org = schedule.get("Organization", "")
-
-    # Parse time_of_day: support both 'HH:MM' and 'HH:MM:SS'
-    parts = time_str.split(":")
+def _parse_time(time_str: str) -> tuple[int, int]:
+    parts = str(time_str or "00:00").split(":")
     try:
-        hour = int(parts[0])
-        minute = int(parts[1]) if len(parts) > 1 else 0
-    except (ValueError, AttributeError):
-        hour, minute = 0, 0
+        hour, minute = int(parts[0]), int(parts[1]) if len(parts) > 1 else 0
+    except ValueError:
+        return 0, 0
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        return 0, 0
+    return hour, minute
+def compute_next_run(schedule: dict, after_utc: datetime) -> str:
+    if after_utc.tzinfo is None:
+        after_utc = after_utc.replace(tzinfo=UTC)
 
-    # Convert after_utc to SAST for day-of-week/day-of-month math
-    after_sast = after_utc.astimezone(SAST)
+    freq = schedule.get("frequency") or "daily"
+    hour, minute = _parse_time(schedule.get("time_of_day"))
+    after = after_utc.astimezone(SAST)
 
-    if freq == "daily":
-        # Next run: same time tomorrow in SAST, convert back to UTC
-        next_sast = after_sast.replace(hour=hour, minute=minute, second=0, microsecond=0) + timedelta(days=1)
-        return next_sast.astimezone(UTC).isoformat()
+    def at_time(d: datetime) -> datetime:
+        return d.replace(hour=hour, minute=minute, second=0, microsecond=0)
 
     if freq == "weekly":
-        # Find next matching weekday after today
-        dow_map = {
-            "monday": 0, "tuesday": 1, "wednesday": 2,
-            "thursday": 3, "friday": 4, "saturday": 5, "sunday": 6,
-        }
-        target_dow = dow_map.get(schedule.get("weekday", "monday"))
-        if target_dow is None:
-            next_sast = after_sast.replace(hour=hour, minute=minute, second=0, microsecond=0) + timedelta(days=1)
-        else:
-            current_dow = after_sast.weekday()
-            # Days ahead to reach target, at least 1
-            ahead = (target_dow - current_dow) % 7
-            if ahead == 0:
-                ahead = 7  # next week if same day
-            next_sast = after_sast + timedelta(days=ahead)
-            next_sast = next_sast.replace(hour=hour, minute=minute, second=0, microsecond=0)
-        return next_sast.astimezone(UTC).isoformat()
+        target = DOW_MAP.get(str(schedule.get("weekday") or "monday").lower(), 0)
+        candidate = at_time(after + timedelta(days=(target - after.weekday()) % 7))
+        if candidate <= after:
+            candidate += timedelta(days=7)
 
-    if freq == "monthly":
-        day_of_month = schedule.get("day_of_month", 1)
-        # Cap at 28 to avoid month-end issues
-        capped_dom = min(day_of_month, 28)
-        # Move to next month, set day
-        year = after_sast.year
-        month = after_sast.month + 1
-        if month > 12:
-            month = 1
-            year += 1
-        # Clamp day if the next month is shorter
-        import calendar
-        max_day = calendar.monthrange(year, month)[1]
-        real_dom = min(capped_dom, max_day)
-        try:
-            next_date = after_sast.replace(year=year, month=month, day=real_dom, hour=hour, minute=minute, second=0, microsecond=0)
-        except ValueError:
-            # Fallback: first day of next month
-            next_date = datetime(year, month, 1, hour, minute, 0, tzinfo=SAST)
-        return next_date.astimezone(UTC).isoformat()
+    elif freq == "monthly":
+        dom = int(schedule.get("day_of_month") or 1)
 
-    # Default daily
-    next_sast = after_sast.replace(hour=hour, minute=minute, second=0, microsecond=0) + timedelta(days=1)
-    return next_sast.astimezone(UTC).isoformat()
+        def month_candidate(year: int, month: int) -> datetime:
+            day = min(max(dom, 1), calendar.monthrange(year, month)[1])
+            return at_time(after.replace(year=year, month=month, day=day))
 
+        candidate = month_candidate(after.year, after.month)
+        if candidate <= after:
+            year, month = (after.year + 1, 1) if after.month == 12 else (after.year, after.month + 1)
+            candidate = month_candidate(year, month)
+
+    else:  # daily (and unknown frequencies)
+        candidate = at_time(after)
+        if candidate <= after:
+            candidate += timedelta(days=1)
+
+    return candidate.astimezone(UTC).isoformat()
 
 def list_report_schedules(organization: str) -> list[dict]:
     """Return all schedules for an organization, newest first."""
@@ -182,6 +168,7 @@ def create_report_schedule(payload: dict, organization: str, created_by: str) ->
         "time_of_day": payload["time"],  # 'HH:MM'
         "format": payload["format"],
         "recipients": payload["recipients"],
+        "scope_owner_person_id": (payload.get("scope_owner_person_id") or "").strip() or None,
         "active": True,
         "created_by": created_by,
         "last_run_at": None,
@@ -205,9 +192,14 @@ def update_report_schedule(schedule_id: str, payload: dict, organization: str) -
     _validate_schedule_payload(payload, partial=True)
 
     update_fields = {}
-    for key in ("report_type", "frequency", "weekday", "day_of_month", "format", "recipients", "active"):
+    for key in (
+        "report_type", "frequency", "weekday", "day_of_month", "format",
+        "recipients", "scope_owner_person_id", "active",
+    ):
         if key in payload and payload[key] is not None:
             update_fields[key] = payload[key]
+    if "scope_owner_person_id" in update_fields:
+        update_fields["scope_owner_person_id"] = update_fields["scope_owner_person_id"].strip() or None
     if "time" in payload and payload["time"] is not None:
         update_fields["time_of_day"] = payload["time"]
 
@@ -256,6 +248,14 @@ def mark_schedule_run(schedule_id: str, status: str, error: Optional[str] = None
 
 
 def list_all_active_schedules() -> list[dict]:
-    """Used by the runner — not org-scoped, pulls every active schedule across orgs."""
-    res = supabase.table(TABLE).select("*").eq("active", True).execute()
+    """Used by the runner: not org-scoped, returns every active schedule whose next run is due."""
+    now_utc = datetime.now(timezone.utc).isoformat()
+    res = (
+        supabase.table(TABLE)
+        .select("*")
+        .eq("active", True)
+        .lte("next_run_at", now_utc)
+        .order("next_run_at")  # oldest overdue first
+        .execute()
+    )
     return res.data or []

@@ -341,6 +341,8 @@ class TaskUpdate(BaseModel):
 # ===== User Management =====
 class UserListResponse(BaseModel):
     id: str
+    person_id: Optional[str] = None
+    person_record_id: Optional[str] = None
     name: str
     surname: str
     email: str
@@ -354,7 +356,8 @@ class UserListResponse(BaseModel):
     leader144: Optional[str] = None
     leader1728: Optional[str] = None
     stage: Optional[str] = None
-    Organization: Optional[str] = None  
+    Organization: Optional[str] = None
+    organization: Optional[str] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None  
 class UserList(BaseModel):

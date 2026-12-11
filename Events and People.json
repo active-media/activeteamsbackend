@@ -1,0 +1,1002 @@
+{
+  "_id": {
+    "$oid": "693932fcc89ea1e42b866240"
+  },
+  "Event Name": "John-Luke Nyoka - Rosettenville- Open cell - Wednesday",
+  "Leader": "John-Luke Nyoka",
+  "Day": "Wednesday",
+  "Time": "18:30",
+  "Address": "Rosettenville, Johannesburg",
+  "Date Of Event": {
+    "$date": "2025-02-05T00:00:00.000Z"
+  },
+  "Date Created": "1/1/1970 2:00:00",
+  "Event Type": "Cells",
+  "Status": "Complete",
+  "Email": "johnchainzny@gmail.com",
+  "ID": 1741210000000,
+  "Date Captured": "5 February 2025",
+  "Reoccurring": true,
+  "is_active": false,
+  "Organization": "Active Church",
+  "deactivation_end": {
+    "$date": "2026-08-06T06:39:11.782Z"
+  },
+  "deactivation_reason": null,
+  "deactivation_start": {
+    "$date": "2026-08-13T06:39:11.782Z"
+  },
+  "is_permanent_deact": true,
+  "last_status_change": {
+    "$date": "2026-08-13T06:39:11.782Z"
+  },
+  "updated_at": {
+    "$date": "2026-08-13T06:39:18.480Z"
+  }
+}
+}{
+  "_id": {
+    "$oid": "693932fcc89ea1e42b866213"
+  },
+  "Event Name": "Esdras Muta - Kenilworth- Closed Cell - Tuesday",
+  "Leader": "John-Luke Nyoka",
+  "Day": "Tuesday",
+  "Time": "18:30",
+  "Address": "Kenilworth, Johannesburg",
+  "Date Of Event": {
+    "$date": "2025-02-11T00:00:00.000Z"
+  },
+  "Date Created": "1/1/1970 2:00:00",
+  "Event Type": "Cells",
+  "Status": "Complete",
+  "Email": "esdrasmuta@gmail.com",
+  "ID": 1741280000000,
+  "Date Captured": "11 February 2025",
+  "Reoccurring": true,
+  "is_active": true,
+  "Organization": "Active Church",
+  "deactivation_end": null,
+  "deactivation_reason": null,
+  "deactivation_start": null,
+  "is_permanent_deact": false,
+  "last_status_change": {
+    "$date": "2026-11-04T22:00:00.010Z"
+  },
+  "updated_at": {
+    "$date": "2026-11-17T06:28:40.891Z"
+  },
+  "eventLeaderEmail": "esdrasmuta@gmail.com",
+  "eventName": "Esdras Muta - Kenilworth- Closed Cell - Tuesday"
+}
+}{
+  "_id": {
+    "$oid": "693932fbc89ea1e42b865e63"
+  },
+  "Event Name": "Gavin Enslin - Business - Open cell - Friday",
+  "Leader": "Gavin Enslin",
+  "Day": "Friday",
+  "Time": "7:00",
+  "Address": "Cnr Orpen Road & Letaba Road, Oakdene",
+  "Date Of Event": {
+    "$date": "2025-11-28T00:00:00.000Z"
+  },
+  "Date Created": "1/1/1970 2:00:00",
+  "Event Type": "Cells",
+  "Status": "Complete",
+  "Email": "gavin@theactivechurch.org",
+  "ID": 1763800000000,
+  "Date Captured": "13 January 2026",
+  "Reoccurring": true,
+  "attendance": {
+    "2026-W02": {
+      "status": "did_not_meet",
+      "attendees": [],
+      "submitted_at": {
+        "$date": "2026-01-13T13:20:58.210Z"
+      },
+      "submitted_by": "tkgenia1234@gmail.com",
+      "submitted_by_name": "",
+      "submitted_date": "2026-01-13T13:20:58.210078",
+      "event_date": "2026-01-09T02:00:00+02:00",
+      "event_date_iso": "2026-01-09",
+      "persistent_attendees_count": 0,
+      "week_identifier": "2026-W02",
+      "is_did_not_meet": true
+    },
+    "2025-W52": {
+      "status": "did_not_meet",
+      "attendees": [],
+      "submitted_at": {
+        "$date": "2026-01-13T13:58:20.145Z"
+      },
+      "submitted_by": "austinmwelwa44@gmail.com",
+      "submitted_by_name": "",
+      "submitted_date": "2026-01-13T13:58:20.145846",
+      "event_date": "2025-12-26T02:00:00+02:00",
+      "event_date_iso": "2025-12-26",
+      "persistent_attendees_count": 0,
+      "week_identifier": "2025-W52",
+      "is_did_not_meet": true
+    },
+    "2026-W01": {
+      "status": "did_not_meet",
+      "attendees": [],
+      "submitted_at": {
+        "$date": "2026-01-13T14:05:39.581Z"
+      },
+      "submitted_by": "tkgenia1234@gmail.com",
+      "submitted_by_name": "",
+      "submitted_date": "2026-01-13T14:05:39.581535",
+      "event_date": "2026-01-02T02:00:00+02:00",
+      "event_date_iso": "2026-01-02",
+      "persistent_attendees_count": 0,
+      "week_identifier": "2026-W01",
+      "is_did_not_meet": true
+    },
+    "2025-W51": {
+      "status": "did_not_meet",
+      "attendees": [],
+      "submitted_at": {
+        "$date": "2026-01-13T16:16:43.857Z"
+      },
+      "submitted_by": "kennybebel@gmail.com",
+      "submitted_by_name": "",
+      "submitted_date": "2026-01-13T16:16:43.857934",
+      "event_date": "2025-12-19T02:00:00+02:00",
+      "event_date_iso": "2025-12-19",
+      "persistent_attendees_count": 0,
+      "week_identifier": "2025-W51",
+      "is_did_not_meet": true
+    },
+    "2026-01-23": {
+      "status": "complete",
+      "attendees": [
+        {
+          "id": "692d97cd50555e9dfdccdc71",
+          "name": "Shaun Enslin",
+          "fullName": "Shaun Enslin",
+          "email": "shaun@rapidtrade.biz",
+          "phone": "082 516 4141",
+          "leader12": "",
+          "leader144": "",
+          "checked_in": true,
+          "check_in_date": "2026-01-26T11:20:07.578911+02:00",
+          "isPersistent": true
+        },
+        {
+          "id": "692d97e850555e9dfdcceacd",
+          "name": "Kenny Bebel",
+          "fullName": "Kenny Bebel",
+          "email": "kennybebel@gmail.com",
+          "phone": "068 161 4780",
+          "leader12": "",
+          "leader144": "",
+          "checked_in": true,
+          "check_in_date": "2026-01-26T11:20:07.578930+02:00",
+          "isPersistent": true
+        },
+        {
+          "id": "692d97e850555e9dfdcceb66",
+          "name": "Rory Enslin",
+          "fullName": "Rory Enslin",
+          "email": "rory@rapidtrade.biz",
+          "phone": "082 454 0749",
+          "leader12": "",
+          "leader144": "",
+          "checked_in": true,
+          "check_in_date": "2026-01-26T11:20:07.578939+02:00",
+          "isPersistent": true
+        },
+        {
+          "id": "692d97cd50555e9dfdccdb0b",
+          "name": "Sandile Maseko",
+          "fullName": "Sandile Maseko",
+          "email": "sandilemaseko@ymail.com",
+          "phone": "076 816 8465",
+          "leader12": "",
+          "leader144": "",
+          "checked_in": true,
+          "check_in_date": "2026-01-26T11:20:07.578945+02:00",
+          "isPersistent": true
+        },
+        {
+          "id": "692d97e550555e9dfdccea4e",
+          "name": "Gavin Enslin",
+          "fullName": "Gavin Enslin",
+          "email": "gavin@activemi.co.za",
+          "phone": "082 602 7850",
+          "leader12": "",
+          "leader144": "",
+          "checked_in": true,
+          "check_in_date": "2026-01-26T11:20:07.578953+02:00",
+          "isPersistent": true
+        }
+      ],
+      "submitted_at": {
+        "$date": "2026-01-26T09:20:07.578Z"
+      },
+      "submitted_by": "Kennybebel@gmail.com",
+      "submitted_by_name": "",
+      "submitted_date": "2026-01-26T11:20:07.578960+02:00",
+      "event_date": "2026-01-23T00:00:00+02:00",
+      "event_date_iso": "2026-01-23",
+      "event_date_exact": "2026-01-23",
+      "persistent_attendees": [
+        {
+          "id": "692d97cd50555e9dfdccdc71",
+          "name": "Shaun Enslin",
+          "fullName": "Shaun Enslin",
+          "email": "shaun@rapidtrade.biz",
+          "phone": "082 516 4141",
+          "leader12": "",
+          "leader144": "",
+          "isPersistent": true
+        },
+        {
+          "id": "692d97e850555e9dfdcceacd",
+          "name": "Kenny Bebel",
+          "fullName": "Kenny Bebel",
+          "email": "kennybebel@gmail.com",
+          "phone": "068 161 4780",
+          "leader12": "",
+          "leader144": "",
+          "isPersistent": true
+        },
+        {
+          "id": "692d97e850555e9dfdcceb66",
+          "name": "Rory Enslin",
+          "fullName": "Rory Enslin",
+          "email": "rory@rapidtrade.biz",
+          "phone": "082 454 0749",
+          "leader12": "",
+          "leader144": "",
+          "isPersistent": true
+        },
+        {
+          "id": "692d97cd50555e9dfdccdb0b",
+          "name": "Sandile Maseko",
+          "fullName": "Sandile Maseko",
+          "email": "sandilemaseko@ymail.com",
+          "phone": "076 816 8465",
+          "leader12": "",
+          "leader144": "",
+          "isPersistent": true
+        },
+        {
+          "id": "692d979a50555e9dfdccbdbc",
+          "name": "Grant Joubert",
+          "fullName": "Grant Joubert",
+          "email": "joubert11.grant@gmail.com",
+          "phone": "068 043 9579",
+          "leader12": "",
+          "leader144": "",
+          "isPersistent": true
+        },
+        {
+          "id": "692d97e550555e9dfdccea4e",
+          "name": "Gavin Enslin",
+          "fullName": "Gavin Enslin",
+          "email": "gavin@activemi.co.za",
+          "phone": "082 602 7850",
+          "leader12": "",
+          "leader144": "",
+          "isPersistent": true
+        }
+      ],
+      "is_did_not_meet": false,
+      "checked_in_count": 5,
+      "total_headcounts": 0,
+      "captured_by_leader_at_12": true,
+      "statistics": {
+        "total_associated": 6,
+        "weekly_attendance": 5,
+        "total_headcounts": 0,
+        "decisions": {
+          "first_time": 0,
+          "recommitment": 0,
+          "total": 0
+        }
+      }
+    },
+    "2026-01-30": {
+      "status": "did_not_meet",
+      "attendees": [],
+      "submitted_at": {
+        "$date": "2026-02-05T21:48:09.739Z"
+      },
+      "submitted_by": "tkgenia1234@gmail.com",
+      "submitted_by_name": "",
+      "submitted_date": "2026-02-05T23:48:09.739836+02:00",
+      "event_date": "2026-01-30T00:00:00+02:00",
+      "event_date_iso": "2026-01-30",
+      "event_date_exact": "2026-01-30",
+      "persistent_attendees": [],
+      "is_did_not_meet": true,
+      "checked_in_count": 0,
+      "total_headcounts": 0,
+      "captured_by_leader_at_12": true,
+      "statistics": {
+        "total_associated": 6,
+        "weekly_attendance": 0,
+        "total_headcounts": 0,
+        "decisions": {
+          "first_time": 0,
+          "recommitment": 0,
+          "total": 0
+        }
+      }
+    },
+    "2026-02-06": {
+      "status": "complete",
+      "attendees": [
+        {
+          "id": "692d97cd50555e9dfdccdc71",
+          "name": "Shaun Enslin",
+          "fullName": "Shaun Enslin",
+          "email": "shaun@rapidtrade.biz",
+          "phone": "082 516 4141",
+          "leader12": "",
+          "leader144": "",
+          "checked_in": true,
+          "check_in_date": "2026-02-06T08:28:57.425774+02:00",
+          "isPersistent": true
+        },
+        {
+          "id": "692d97e850555e9dfdcceacd",
+          "name": "Kenny Bebel",
+          "fullName": "Kenny Bebel",
+          "email": "kennybebel@gmail.com",
+          "phone": "068 161 4780",
+          "leader12": "",
+          "leader144": "",
+          "checked_in": true,
+          "check_in_date": "2026-02-06T08:28:57.425787+02:00",
+          "isPersistent": true
+        },
+        {
+          "id": "692d97e850555e9dfdcceb66",
+          "name": "Rory Enslin",
+          "fullName": "Rory Enslin",
+          "email": "rory@rapidtrade.biz",
+          "phone": "082 454 0749",
+          "leader12": "",
+          "leader144": "",
+          "checked_in": true,
+          "check_in_date": "2026-02-06T08:28:57.425794+02:00",
+          "isPersistent": true
+        },
+        {
+          "id": "692d97cd50555e9dfdccdb0b",
+          "name": "Sandile Maseko",
+          "fullName": "Sandile Maseko",
+          "email": "sandilemaseko@ymail.com",
+          "phone": "076 816 8465",
+          "leader12": "",
+          "leader144": "",
+          "checked_in": true,
+          "check_in_date": "2026-02-06T08:28:57.425798+02:00",
+          "isPersistent": true
+        },
+        {
+          "id": "692d979a50555e9dfdccbdbc",
+          "name": "Grant Joubert",
+          "fullName": "Grant Joubert",
+          "email": "joubert11.grant@gmail.com",
+          "phone": "068 043 9579",
+          "leader12": "",
+          "leader144": "",
+          "checked_in": true,
+          "check_in_date": "2026-02-06T08:28:57.425802+02:00",
+          "isPersistent": true
+        },
+        {
+          "id": "692d97e550555e9dfdccea4e",
+          "name": "Gavin Enslin",
+          "fullName": "Gavin Enslin",
+          "email": "gavin@activemi.co.za",
+          "phone": "082 602 7850",
+          "leader12": "",
+          "leader144": "",
+          "checked_in": true,
+          "check_in_date": "2026-02-06T08:28:57.425806+02:00",
+          "isPersistent": true
+        }
+      ],
+      "submitted_at": {
+        "$date": "2026-02-06T06:28:57.425Z"
+      },
+      "submitted_by": "kennybebel@gmail.com",
+      "submitted_by_name": "",
+      "submitted_date": "2026-02-06T08:28:57.425810+02:00",
+      "event_date": "2026-02-06T00:00:00+02:00",
+      "event_date_iso": "2026-02-06",
+      "event_date_exact": "2026-02-06",
+      "persistent_attendees": [
+        {
+          "id": "692d97cd50555e9dfdccdc71",
+          "name": "Shaun Enslin",
+          "fullName": "Shaun Enslin",
+          "email": "shaun@rapidtrade.biz",
+          "phone": "082 516 4141",
+          "leader12": "",
+          "leader144": "",
+          "isPersistent": true
+        },
+        {
+          "id": "692d97e850555e9dfdcceacd",
+          "name": "Kenny Bebel",
+          "fullName": "Kenny Bebel",
+          "email": "kennybebel@gmail.com",
+          "phone": "068 161 4780",
+          "leader12": "",
+          "leader144": "",
+          "isPersistent": true
+        },
+        {
+          "id": "692d97e850555e9dfdcceb66",
+          "name": "Rory Enslin",
+          "fullName": "Rory Enslin",
+          "email": "rory@rapidtrade.biz",
+          "phone": "082 454 0749",
+          "leader12": "",
+          "leader144": "",
+          "isPersistent": true
+        },
+        {
+          "id": "692d97cd50555e9dfdccdb0b",
+          "name": "Sandile Maseko",
+          "fullName": "Sandile Maseko",
+          "email": "sandilemaseko@ymail.com",
+          "phone": "076 816 8465",
+          "leader12": "",
+          "leader144": "",
+          "isPersistent": true
+        },
+        {
+          "id": "692d979a50555e9dfdccbdbc",
+          "name": "Grant Joubert",
+          "fullName": "Grant Joubert",
+          "email": "joubert11.grant@gmail.com",
+          "phone": "068 043 9579",
+          "leader12": "",
+          "leader144": "",
+          "isPersistent": true
+        },
+        {
+          "id": "692d97e550555e9dfdccea4e",
+          "name": "Gavin Enslin",
+          "fullName": "Gavin Enslin",
+          "email": "gavin@activemi.co.za",
+          "phone": "082 602 7850",
+          "leader12": "",
+          "leader144": "",
+          "isPersistent": true
+        }
+      ],
+      "is_did_not_meet": false,
+      "checked_in_count": 6,
+      "total_headcounts": 0,
+      "captured_by_leader_at_12": true,
+      "statistics": {
+        "total_associated": 6,
+        "weekly_attendance": 6,
+        "total_headcounts": 0,
+        "decisions": {
+          "first_time": 0,
+          "recommitment": 0,
+          "total": 0
+        }
+      }
+    },
+    "2026-02-27": {
+      "status": "complete",
+      "attendees": [
+        {
+          "id": "692d97e850555e9dfdcceb66",
+          "name": "Rory Enslin",
+          "fullName": "Rory Enslin",
+          "email": "rory@rapidtrade.biz",
+          "phone": "082 454 0749",
+          "leader12": "",
+          "leader144": "",
+          "checked_in": true,
+          "check_in_date": "2026-03-01T18:05:22.220171+02:00",
+          "isPersistent": true
+        },
+        {
+          "id": "692d97cd50555e9dfdccdc71",
+          "name": "Shaun Enslin",
+          "fullName": "Shaun Enslin",
+          "email": "shaun@rapidtrade.biz",
+          "phone": "082 516 4141",
+          "leader12": "",
+          "leader144": "",
+          "checked_in": true,
+          "check_in_date": "2026-03-01T18:05:22.220188+02:00",
+          "isPersistent": true
+        },
+        {
+          "id": "692d97cd50555e9dfdccdb0b",
+          "name": "Sandile Maseko",
+          "fullName": "Sandile Maseko",
+          "email": "sandilemaseko@ymail.com",
+          "phone": "076 816 8465",
+          "leader12": "",
+          "leader144": "",
+          "checked_in": true,
+          "check_in_date": "2026-03-01T18:05:22.220196+02:00",
+          "isPersistent": true
+        },
+        {
+          "id": "692d979a50555e9dfdccbdbc",
+          "name": "Grant Joubert",
+          "fullName": "Grant Joubert",
+          "email": "joubert11.grant@gmail.com",
+          "phone": "068 043 9579",
+          "leader12": "",
+          "leader144": "",
+          "checked_in": true,
+          "check_in_date": "2026-03-01T18:05:22.220205+02:00",
+          "isPersistent": true
+        },
+        {
+          "id": "692d97e550555e9dfdccea4e",
+          "name": "Gavin Enslin",
+          "fullName": "Gavin Enslin",
+          "email": "gavin@activemi.co.za",
+          "phone": "082 602 7850",
+          "leader12": "",
+          "leader144": "",
+          "checked_in": true,
+          "check_in_date": "2026-03-01T18:05:22.220212+02:00",
+          "isPersistent": true
+        }
+      ],
+      "submitted_at": {
+        "$date": "2026-03-01T16:05:22.220Z"
+      },
+      "submitted_by": "bongekasibekoa@gmail.com",
+      "submitted_by_name": "",
+      "submitted_date": "2026-03-01T18:05:22.220262+02:00",
+      "event_date": "2026-02-27T00:00:00+02:00",
+      "event_date_iso": "2026-02-27",
+      "event_date_exact": "2026-02-27",
+      "persistent_attendees": [
+        {
+          "id": "692d97cd50555e9dfdccdc71",
+          "name": "Shaun Enslin",
+          "fullName": "Shaun Enslin",
+          "email": "shaun@rapidtrade.biz",
+          "phone": "082 516 4141",
+          "leader12": "",
+          "leader144": "",
+          "isPersistent": true
+        },
+        {
+          "id": "692d97e850555e9dfdcceacd",
+          "name": "Kenny Bebel",
+          "fullName": "Kenny Bebel",
+          "email": "kennybebel@gmail.com",
+          "phone": "068 161 4780",
+          "leader12": "",
+          "leader144": "",
+          "isPersistent": true
+        },
+        {
+          "id": "692d97e850555e9dfdcceb66",
+          "name": "Rory Enslin",
+          "fullName": "Rory Enslin",
+          "email": "rory@rapidtrade.biz",
+          "phone": "082 454 0749",
+          "leader12": "",
+          "leader144": "",
+          "isPersistent": true
+        },
+        {
+          "id": "692d97cd50555e9dfdccdb0b",
+          "name": "Sandile Maseko",
+          "fullName": "Sandile Maseko",
+          "email": "sandilemaseko@ymail.com",
+          "phone": "076 816 8465",
+          "leader12": "",
+          "leader144": "",
+          "isPersistent": true
+        },
+        {
+          "id": "692d979a50555e9dfdccbdbc",
+          "name": "Grant Joubert",
+          "fullName": "Grant Joubert",
+          "email": "joubert11.grant@gmail.com",
+          "phone": "068 043 9579",
+          "leader12": "",
+          "leader144": "",
+          "isPersistent": true
+        },
+        {
+          "id": "692d97e550555e9dfdccea4e",
+          "name": "Gavin Enslin",
+          "fullName": "Gavin Enslin",
+          "email": "gavin@activemi.co.za",
+          "phone": "082 602 7850",
+          "leader12": "",
+          "leader144": "",
+          "isPersistent": true
+        }
+      ],
+      "is_did_not_meet": false,
+      "checked_in_count": 5,
+      "total_headcounts": 0,
+      "captured_by_leader_at_12": true,
+      "statistics": {
+        "total_associated": 6,
+        "weekly_attendance": 5,
+        "total_headcounts": 0,
+        "decisions": {
+          "first_time": 0,
+          "recommitment": 0,
+          "total": 0
+        }
+      }
+    }
+  },
+  "updated_at": {
+    "$date": "2026-03-01T16:05:22.220Z"
+  },
+  "persistent_attendees": [
+    {
+      "id": "692d97cd50555e9dfdccdc71",
+      "name": "Shaun Enslin",
+      "fullName": "Shaun Enslin",
+      "email": "shaun@rapidtrade.biz",
+      "phone": "082 516 4141",
+      "leader12": "",
+      "leader144": "",
+      "isPersistent": true
+    },
+    {
+      "id": "692d97e850555e9dfdcceacd",
+      "name": "Kenny Bebel",
+      "fullName": "Kenny Bebel",
+      "email": "kennybebel@gmail.com",
+      "phone": "068 161 4780",
+      "leader12": "",
+      "leader144": "",
+      "isPersistent": true
+    },
+    {
+      "id": "692d97e850555e9dfdcceb66",
+      "name": "Rory Enslin",
+      "fullName": "Rory Enslin",
+      "email": "rory@rapidtrade.biz",
+      "phone": "082 454 0749",
+      "leader12": "",
+      "leader144": "",
+      "isPersistent": true
+    },
+    {
+      "id": "692d97cd50555e9dfdccdb0b",
+      "name": "Sandile Maseko",
+      "fullName": "Sandile Maseko",
+      "email": "sandilemaseko@ymail.com",
+      "phone": "076 816 8465",
+      "leader12": "",
+      "leader144": "",
+      "isPersistent": true
+    },
+    {
+      "id": "692d979a50555e9dfdccbdbc",
+      "name": "Grant Joubert",
+      "fullName": "Grant Joubert",
+      "email": "joubert11.grant@gmail.com",
+      "phone": "068 043 9579",
+      "leader12": "",
+      "leader144": "",
+      "isPersistent": true
+    },
+    {
+      "id": "692d97e550555e9dfdccea4e",
+      "name": "Gavin Enslin",
+      "fullName": "Gavin Enslin",
+      "email": "gavin@activemi.co.za",
+      "phone": "082 602 7850",
+      "leader12": "",
+      "leader144": "",
+      "isPersistent": true
+    }
+  ],
+  "total_associated_count": 6,
+  "last_attendance_breakdown": {
+    "first_time": 0,
+    "recommitment": 0,
+    "total": 0,
+    "date": "2026-02-27"
+  },
+  "last_attendance_count": 5,
+  "last_decisions_count": 0,
+  "last_headcount": 0,
+  "last_updated_by": {
+    "email": "bongekasibekoa@gmail.com",
+    "name": "",
+    "role": "admin",
+    "timestamp": "2026-03-01T18:05:22.220262+02:00",
+    "is_leader_at_12": true
+  },
+  "is_active": true,
+  "last_attendance_data": {
+    "attendees": [
+      {
+        "id": "692d97e850555e9dfdcceb66",
+        "name": "Rory Enslin",
+        "fullName": "Rory Enslin",
+        "email": "rory@rapidtrade.biz",
+        "phone": "082 454 0749",
+        "leader12": "",
+        "leader144": "",
+        "checked_in": true,
+        "check_in_date": "2026-03-01T18:05:22.220171+02:00",
+        "isPersistent": true
+      },
+      {
+        "id": "692d97cd50555e9dfdccdc71",
+        "name": "Shaun Enslin",
+        "fullName": "Shaun Enslin",
+        "email": "shaun@rapidtrade.biz",
+        "phone": "082 516 4141",
+        "leader12": "",
+        "leader144": "",
+        "checked_in": true,
+        "check_in_date": "2026-03-01T18:05:22.220188+02:00",
+        "isPersistent": true
+      },
+      {
+        "id": "692d97cd50555e9dfdccdb0b",
+        "name": "Sandile Maseko",
+        "fullName": "Sandile Maseko",
+        "email": "sandilemaseko@ymail.com",
+        "phone": "076 816 8465",
+        "leader12": "",
+        "leader144": "",
+        "checked_in": true,
+        "check_in_date": "2026-03-01T18:05:22.220196+02:00",
+        "isPersistent": true
+      },
+      {
+        "id": "692d979a50555e9dfdccbdbc",
+        "name": "Grant Joubert",
+        "fullName": "Grant Joubert",
+        "email": "joubert11.grant@gmail.com",
+        "phone": "068 043 9579",
+        "leader12": "",
+        "leader144": "",
+        "checked_in": true,
+        "check_in_date": "2026-03-01T18:05:22.220205+02:00",
+        "isPersistent": true
+      },
+      {
+        "id": "692d97e550555e9dfdccea4e",
+        "name": "Gavin Enslin",
+        "fullName": "Gavin Enslin",
+        "email": "gavin@activemi.co.za",
+        "phone": "082 602 7850",
+        "leader12": "",
+        "leader144": "",
+        "checked_in": true,
+        "check_in_date": "2026-03-01T18:05:22.220212+02:00",
+        "isPersistent": true
+      }
+    ],
+    "count": 5,
+    "headcount": 0,
+    "date": "2026-02-27"
+  },
+  "last_attendance_date": "2026-02-27",
+  "last_status": "complete",
+  "status": "complete",
+  "Organization": "Active Church"
+}
+}
+}{
+  "_id": {
+    "$oid": "693932fbc89ea1e42b865ed2"
+  },
+  "Event Name": "Gavin Enslin - Springfield - Junior 12 - Thursday",
+  "Leader": "Gavin Enslin",
+  "Day": "Thursday",
+  "Time": "11:30",
+  "Address": "72 Marlborough Road",
+  "Date Of Event": {
+    "$date": "2025-05-15T00:00:00.000Z"
+  },
+  "Date Created": "1/1/1970 2:00:00",
+  "Event Type": "Cells",
+  "Status": "Complete",
+  "Email": "jeffreyshotsha20@gmail.com",
+  "ID": 1747130000000,
+  "Date Captured": "15 May 2025",
+  "Reoccurring": true,
+  "is_active": true,
+  "eventLeaderEmail": "jeffreyshotsha20@gmail.com",
+  "is_permanent_deact": false,
+  "updated_at": {
+    "$date": "2026-03-26T13:52:28.858Z"
+  },
+  "Organization": "Active Church"
+}{
+  "_id": {
+    "$oid": "693932fbc89ea1e42b865ea8"
+  },
+  "Event Name": "Gavin Enslin - Springfield - Closed cell - Saturday",
+  "Leader": "Gavin Enslin",
+  "Day": "Saturday",
+  "Time": "8:00",
+  "Address": "72 Marlborough Road",
+  "Date Of Event": {
+    "$date": "2025-05-03T00:00:00.000Z"
+  },
+  "Date Created": "1/1/1970 2:00:00",
+  "Event Type": "Cells",
+  "Status": "Complete",
+  "Email": "gavin@theactivechurch.org",
+  "ID": 1745650000000,
+  "Date Captured": "3 May 2025",
+  "Reoccurring": true,
+  "is_active": false,
+  "deactivation_end": {
+    "$date": "2026-02-15T18:24:53.478Z"
+  },
+  "deactivation_reason": null,
+  "deactivation_start": {
+    "$date": "2026-02-22T18:24:53.478Z"
+  },
+  "is_permanent_deact": true,
+  "last_status_change": {
+    "$date": "2026-02-22T18:24:53.478Z"
+  },
+  "updated_at": {
+    "$date": "2026-02-22T18:24:55.724Z"
+  },
+  "Organization": "Active Church"
+}{
+  "_id": {
+    "$oid": "692d97e550555e9dfdccea4e"
+  },
+  "Name": "Gavin",
+  "Surname": "Enslin",
+  "Number": "082 602 7850",
+  "Email": "gavin@theactivechurch.org",
+  "Address": "5 Dott Road, Johannesburg South, South Africa",
+  "Gender": "Male",
+  "Birthday": "1968-09-24",
+  "Date Created": "2015/06/17",
+  "InvitedBy": "",
+  "LeaderId": "692d97e550555e9dfdccea4e",
+  "LeaderPath": [
+    "692d97e550555e9dfdccea4e"
+  ],
+  "Organization": "Active Church"
+}{
+  "_id": {
+    "$oid": "692d979150555e9dfdccb99d"
+  },
+  "Name": "Esdras",
+  "Surname": "Muta",
+  "Number": "065 941 4250",
+  "Email": "esdrasmuta@gmail.com",
+  "Address": "124 Bertha St, Turffontein, Johannesburg South, 2140, South Africa",
+  "Gender": "Male",
+  "Birthday": "2009/11/20",
+  "Date Created": "2022/03/25",
+  "InvitedBy": "Gavin Enslin",
+  "DecisionDate": "2026-02-13",
+  "DecisionHistory": [
+    {
+      "type": "recommitment",
+      "date": "2026-02-13",
+      "consolidation_id": "698f6c6be596935af692a3e0",
+      "source": "service_consolidation"
+    }
+  ],
+  "DecisionType": "recommitment",
+  "LastDecisionDate": "2026-02-13",
+  "Stage": "Send",
+  "TotalRecommitments": 1,
+  "UpdatedAt": "2026-11-23T12:26:52.808825",
+  "LeaderId": {
+    "$oid": "692d97e550555e9dfdccea4e"
+  },
+  "LeaderPath": [
+    {
+      "$oid": "692d97e550555e9dfdccea4e"
+    }
+  ],
+  "Organization": "Active Church",
+  "Leader @1": "Gavin Enslin",
+  "Leader @12": "",
+  "Leader @144": "",
+  "Leader @1728": ""
+}{
+  "_id": {
+    "$oid": "692d97e850555e9dfdcceabd"
+  },
+  "Name": "John-Luke",
+  "Surname": "Nyoka",
+  "Number": "067 243 6550",
+  "Email": "johnchainzny@gmail.com",
+  "Address": "42b Alexander Road, Turffontein, Johannesburg South, South Africa",
+  "Gender": "Male",
+  "Birthday": "1994/09/27",
+  "Date Created": "2015/07/30",
+  "InvitedBy": "",
+  "Stage": "Send",
+  "UpdatedAt": "2026-11-25T06:48:12.143463",
+  "LeaderId": {
+    "$oid": "692d97e550555e9dfdccea4e"
+  },
+  "LeaderPath": [
+    {
+      "$oid": "692d97e550555e9dfdccea4e"
+    },
+    {
+      "$oid": "692d979150555e9dfdccb99d"
+    }
+  ],
+  "Organization": "Active Church",
+  "Leader @1": "Gavin Enslin",
+  "Leader @12": "Esdras Muta",
+  "Leader @144": "",
+  "Leader @1728": ""
+}{
+  "_id": {
+    "$oid": "692d97b250555e9dfdcccc02"
+  },
+  "Name": "Mark Senior",
+  "Surname": "Bennett",
+  "Number": "076 239 4161",
+  "Email": "mark.bennett@theactivechurch.org",
+  "Address": "17 Glencoe Rd, Springfield, Johannesburg, South Africa",
+  "Gender": "Male",
+  "Birthday": "1981/09/13",
+  "Date Created": "2017/02/26",
+  "InvitedBy": "",
+  "LeaderId": {
+    "$oid": "692d97e550555e9dfdccea4e"
+  },
+  "LeaderPath": [
+    {
+      "$oid": "692d97e550555e9dfdccea4e"
+    },
+    {
+      "$oid": "692d97e850555e9dfdcceabd"
+    },
+    {
+      "$oid": "692d97c150555e9dfdccd662"
+    }
+  ],
+  "Organization": "Active Church",
+  "Leader @1": "Gavin Enslin",
+  "Leader @12": "John-Luke Nyoka",
+  "Leader @144": "Patrick Ngandu",
+  "Leader @1728": "",
+  "Stage": "Win",
+  "UpdatedAt": "2026-10-25T06:47:44.657246"
+}{
+  "_id": {
+    "$oid": "693efaed6fa3917b2869bbc9"
+  },
+  "Name": "Winnie",
+  "Surname": "Kabale",
+  "Email": "winniemvula@gmail.com",
+  "Number": "082999033",
+  "Address": "84 Thab street",
+  "Gender": "Male",
+  "Birthday": "1965-03-27",
+  "InvitedBy": "John-Luke Nyoka",
+  "Stage": "Win",
+  "Date Created": "2025-12-14T17:59:09.167258",
+  "UpdatedAt": "2025-12-14T17:59:09.167271",
+  "LeaderId": "692d97e550555e9dfdccea4e",
+  "LeaderPath": [
+    "692d97e550555e9dfdccea4e"
+  ],
+  "Organization": "Active Church"
+}

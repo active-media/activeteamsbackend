@@ -81,10 +81,22 @@ def build_leader_index(people: list[dict]) -> dict[str, set[str]]:
         person_id = str(person.get("_id") or "")
         if not person_id:
             continue
-        for key in (person_id, person.get("Email") or person.get("email"), person_name(person)):
+        for key in (
+            person_id,
+            person.get("person_id"),
+            person.get("Email") or person.get("email"),
+            person_name(person),
+        ):
             normal = _normal(key)
             if normal:
                 index[normal].add(person_id)
+        name_parts = _normal(person_name(person)).split()
+        if name_parts and name_parts[0].rstrip(".") in {
+            "ps", "pastor", "rev", "reverend", "bishop", "apostle",
+        }:
+            normal_name = " ".join(name_parts[1:])
+            if normal_name:
+                index[normal_name].add(person_id)
     return index
 
 

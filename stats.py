@@ -28,6 +28,7 @@ from supabase_helpers.service_checkin_routes import router as service_checkin_ro
 # (e.g. supabase_helpers.supabase_auth.get_current_user) before this branch
 # is usable end-to-end.
 from auth.utils import get_current_user
+from reporting_core.scope import ReportScope, get_report_scope
 
 import asyncio
 import traceback
@@ -171,11 +172,15 @@ from fastapi import Query
 @app.get("/stats/overview")
 async def get_stats_overview(
     period: str = "monthly",
-    current_user: dict = Depends(get_current_user),
+    scope: ReportScope = Depends(get_report_scope),
 ):
-    org_filter = _build_stats_org_filter(current_user)
     try:
-        return await asyncio.to_thread(sb_get_stats_overview, period, org_filter)
+        return await asyncio.to_thread(
+            sb_get_stats_overview,
+            period,
+            scope.org_filter,
+            scope.visible_leader_ids,
+        )
     except Exception as e:
         logger.error(f"Error in stats overview: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -183,11 +188,14 @@ async def get_stats_overview(
 
 @app.get("/stats/outstanding-items")
 async def get_outstanding_items(
-    current_user: dict = Depends(get_current_user),
+    scope: ReportScope = Depends(get_report_scope),
 ):
-    org_filter = _build_stats_org_filter(current_user)
     try:
-        return await asyncio.to_thread(sb_get_outstanding_items, org_filter)
+        return await asyncio.to_thread(
+            sb_get_outstanding_items,
+            scope.org_filter,
+            scope.visible_leader_ids,
+        )
     except Exception as e:
         logger.error(f"Error in outstanding items: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -199,15 +207,15 @@ async def get_dashboard_quick_stats(
         "today",
         pattern="^(today|thisWeek|thisMonth|previous7|previousWeek|previousMonth)$",
     ),
-    current_user: dict = Depends(get_current_user),
+    scope: ReportScope = Depends(get_report_scope),
 ):
-    org_name = current_user.get("Organization")
-    if not org_name and current_user.get("role") != "super_admin":
-        raise HTTPException(status_code=403, detail="Organization not associated with user")
-
-    org_filter = _build_stats_org_filter(current_user)
     try:
-        return await asyncio.to_thread(sb_get_dashboard_quick, period, org_filter)
+        return await asyncio.to_thread(
+            sb_get_dashboard_quick,
+            period,
+            scope.org_filter,
+            scope.visible_leader_ids,
+        )
     except Exception as e:
         traceback.print_exc()
         raise HTTPException(status_code=500, detail=f"Error fetching quick stats: {str(e)}")
@@ -220,16 +228,15 @@ async def get_dashboard_comprehensive(
         pattern="^(today|thisWeek|thisMonth|previous7|previousWeek|previousMonth)$",
     ),
     limit: int = Query(100, ge=1, le=1000),
-    current_user: dict = Depends(get_current_user),
+    scope: ReportScope = Depends(get_report_scope),
 ):
-    org_name = current_user.get("Organization")
-    if not org_name and current_user.get("role") != "super_admin":
-        raise HTTPException(status_code=403, detail="Organization not associated with user")
-
-    org_filter = _build_stats_org_filter(current_user)
     try:
         return await asyncio.to_thread(
-            sb_get_dashboard_comprehensive, period, limit, org_filter
+            sb_get_dashboard_comprehensive,
+            period,
+            limit,
+            scope.org_filter,
+            visible_leader_ids=scope.visible_leader_ids,
         )
     except Exception as e:
         traceback.print_exc()

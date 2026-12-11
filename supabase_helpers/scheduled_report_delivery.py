@@ -14,6 +14,8 @@ from supabase_helpers.supabase_connection import SUPABASE_URL, supabase_admin
 logger = logging.getLogger(__name__)
 BUCKET_NAME = "scheduled_reports"
 PUBLIC_OBJECT_PREFIX = f"/storage/v1/object/public/{BUCKET_NAME}/"
+SIGNED_OBJECT_PREFIX = f"/storage/v1/object/sign/{BUCKET_NAME}/"
+SIGNED_URL_EXPIRES_IN_SECONDS = 7 * 24 * 60 * 60
 REPORT_CONTENT_TYPES = {
     "csv": "text/csv",
     "pdf": "application/pdf",
@@ -53,11 +55,15 @@ def _report_path_from_public_url(report_link: str, schedule_id: str) -> str:
     if (
         parsed_link.scheme != supabase_url.scheme
         or parsed_link.netloc != supabase_url.netloc
-        or not parsed_link.path.startswith(PUBLIC_OBJECT_PREFIX)
+        or not (
+            parsed_link.path.startswith(PUBLIC_OBJECT_PREFIX)
+            or parsed_link.path.startswith(SIGNED_OBJECT_PREFIX)
+        )
     ):
-        raise ValueError("Stored report link is not a public URL for the scheduled_reports bucket")
+        raise ValueError("Stored report link is not a Storage URL for the scheduled_reports bucket")
 
-    path = unquote(parsed_link.path[len(PUBLIC_OBJECT_PREFIX):])
+    prefix = SIGNED_OBJECT_PREFIX if parsed_link.path.startswith(SIGNED_OBJECT_PREFIX) else PUBLIC_OBJECT_PREFIX
+    path = unquote(parsed_link.path[len(prefix):])
     parts = path.split("/")
     if (
         not path
@@ -105,7 +111,7 @@ def _delete_previous_report(bucket, report_link: str | None, schedule_id: str) -
 
 
 def deliver_scheduled_report(schedule: dict) -> str:
-    """Generate, upload, email, and rotate a scheduled report's public link."""
+    """Generate, upload, email, and rotate a scheduled report's expiring link."""
     schedule_id = str(schedule.get("id") or "").strip()
     if not schedule_id or PurePosixPath(schedule_id).name != schedule_id or "\\" in schedule_id:
         raise ValueError("A valid schedule id is required to store a scheduled report")
@@ -144,11 +150,20 @@ def deliver_scheduled_report(schedule: dict) -> str:
     )
 
     try:
-        public_url = bucket.get_public_url(path)
-        if isinstance(public_url, dict):
-            public_url = public_url.get("public_url") or public_url.get("publicUrl")
-        if not isinstance(public_url, str) or not public_url:
-            raise RuntimeError("Supabase Storage did not return a public report URL")
+        signed_result = bucket.create_signed_url(path, SIGNED_URL_EXPIRES_IN_SECONDS)
+        if isinstance(signed_result, dict):
+            signed_url = signed_result.get("signedURL") or signed_result.get("signedUrl")
+        else:
+            signed_url = signed_result
+        if not isinstance(signed_url, str) or not signed_url:
+            raise RuntimeError("Supabase Storage did not return a signed report URL")
+        if not urlparse(signed_url).scheme:
+            if signed_url.startswith("/storage/v1/"):
+                signed_url = f"{SUPABASE_URL.rstrip('/')}{signed_url}"
+            else:
+                signed_path = signed_url if signed_url.startswith("/") else f"/{signed_url}"
+                signed_url = f"{SUPABASE_URL.rstrip('/')}/storage/v1{signed_path}"
+        _report_path_from_public_url(signed_url, schedule_id)
     except Exception:
         _remove_new_report(bucket, path, schedule_id)
         raise
@@ -159,7 +174,7 @@ def deliver_scheduled_report(schedule: dict) -> str:
         try:
             result = send_report_email(
                 to_email=recipient,
-                report_link=public_url,
+                report_link=signed_url,
                 report_name=report_name,
                 next_run=next_run,
             )
@@ -185,7 +200,7 @@ def deliver_scheduled_report(schedule: dict) -> str:
     _delete_previous_report(bucket, schedule.get("report_link"), schedule_id)
     update = (
         supabase_admin.table("report_schedules")
-        .update({"report_link": public_url})
+        .update({"report_link": signed_url})
         .eq("id", schedule_id)
         .select("id")
         .execute()
@@ -194,4 +209,4 @@ def deliver_scheduled_report(schedule: dict) -> str:
         raise RuntimeError(
             f"Email was sent, but report_link could not be saved for schedule {schedule_id}"
         )
-    return public_url
+    return signed_url

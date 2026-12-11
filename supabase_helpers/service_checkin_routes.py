@@ -1801,7 +1801,7 @@ async def get_service_checkin_events(
         new_people_resp = (
             supabase.table("event_new_people")
             .select("*")
-            .eq("event_id", event_id)
+            .eq("session_id", session_id)
             .gte("added_at", datetime.strptime(session_date, "%Y-%m-%d"))
         )
         # if session_date:

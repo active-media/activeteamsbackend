@@ -23,11 +23,14 @@ Invalid dates, one-sided explicit ranges, or reversed ranges return `422`.
 
 ## Scope rules
 
-- `super_admin` or `is_supreme_admin=true`: all organizations; `org_filter=null`.
-- `admin`: all reporting data in the user's Organization.
-- `leader` and `leaderAt12`: own person record and descendants resolved from `LeaderId`, `LeaderPath`, and hierarchy leader fields, within their Organization.
-- Missing Organization for any non-super user, unresolved leader hierarchy, `user`, and `registrant`: `403`.
-- Super-admin history and generation requests must supply `organization`; history reads always filter by that organization.
+- `admin`: unchanged organization-wide reporting access.
+- `super_admin` or `is_supreme_admin=true`: unchanged organization-wide access; requests that support an organization selection continue to honor it.
+- `leader`, `leaderAt12`, `leader@12`, and `leader at 12` (role matching is case-insensitive and ignores punctuation/spacing): only their own People record and descendants whose root-first `LeaderPath` contains that record's `_id`. The same rule applies to other leader-level roles accepted by the reporting API.
+- The caller's People record is resolved by an exact, case-insensitive email match. Missing or ambiguous records fail closed to an empty visible-person set; reporting does not fall back to a name, auth ID, or supplied person ID.
+- A leader cannot see their parent, siblings, other branches, or unrelated people. Fetchers filter source rows before computing report totals. Text-only legacy `Leader @12` values without a usable `LeaderPath` do not create hierarchy visibility.
+- Non-super users must have an Organization. `user` and `registrant` roles cannot access the reporting API.
+- Super-admin history and generation requests must supply `organization`. Non-admin history reads are additionally restricted to snapshots whose `scope_owner_person_id` exactly matches the caller's People `_id`; snapshots without an owner (including legacy snapshots) are hidden from non-admins.
+- Scheduled reports have a required `scope_owner_person_id`; each run uses that owner's own-and-descendant scope. Schedules remain admin-managed. Generated files use expiring signed links from a private Storage bucket.
 
 ## GET /reporting/catalog
 
@@ -158,7 +161,7 @@ Example success response generated from the route:
       "csv",
       "xlsx"
     ],
-    "implemented": false
+    "implemented": true
   },
   {
     "report_type": "school_of_leaders",
@@ -200,7 +203,7 @@ Example success response generated from the route:
       "csv",
       "xlsx"
     ],
-    "implemented": false
+    "implemented": true
   },
   {
     "report_type": "plan_40",
@@ -242,7 +245,7 @@ Example success response generated from the route:
       "csv",
       "xlsx"
     ],
-    "implemented": false
+    "implemented": true
   },
   {
     "report_type": "staff_interns_youth",
@@ -284,7 +287,7 @@ Example success response generated from the route:
       "csv",
       "xlsx"
     ],
-    "implemented": false
+    "implemented": true
   },
   {
     "report_type": "school_cell",
@@ -363,7 +366,7 @@ Example success response generated from the route:
 ]
 ```
 
-**Errors:** `401` invalid/missing token; `403` denied scope; `422` N/A; `501` N/A; `500` unexpected catalog failure.
+**Errors:** `401` invalid/missing token; `403` denied role or organization scope; `422` invalid query parameters; `500` unexpected catalog failure.
 
 ## GET /reporting/dashboard
 
@@ -669,19 +672,7 @@ Example success response generated from mocked helper data and validated by `Rep
 }
 ```
 
-Example `501` response for a known unimplemented report:
-
-```json
-{
-  "detail": {
-    "code": "not_implemented",
-    "report_type": "life_class",
-    "message": "The life_class report is not implemented."
-  }
-}
-```
-
-**Errors:** `401`, `403`, `422`, `501` known report not implemented, `500` calculation failure; `404` unknown report type.
+All eight catalog reports are implemented. **Errors:** `401`, `403`, `422`, `500` calculation failure; `404` unknown report type.
 
 ## GET /reporting/reports/{report_type}/export
 
@@ -701,7 +692,7 @@ Alex Leader,2,3,4
 
 CSV responses use `text/csv` and a `Content-Disposition` filename; XLSX responses use the Office Open XML spreadsheet media type. PDF is not implemented for this direct export route. Scheduled reports support PDF attachments for all implemented report types.
 
-**Errors:** `401`, `403`, `422`, `501` known report or PDF export not implemented, `500` export failure; `404` unknown report type.
+**Errors:** `401`, `403`, `422`, `501` PDF export is not implemented for this direct route, `500` export failure; `404` unknown report type.
 
 ## POST /reporting/reports/{report_type}/generate
 
@@ -795,15 +786,18 @@ Example success response generated from the route:
     "series": []
   },
   "generated_by": "admin-1",
+  "scope_owner_person_id": null,
   "created_at": "2026-10-05T12:00:00Z"
 }
 ```
 
-**Errors:** `401`, `403`, `422`, `501` known report not implemented, `500` calculation/persistence failure; `404` unknown report type.
+Each saved run stores `scope_owner_person_id` (the leader's People `_id`, or `null` for an unrestricted admin run).
+
+**Errors:** `401`, `403`, `422`, `500` calculation/persistence failure; `404` unknown report type.
 
 ## GET /reporting/history
 
-**Params:** optional `limit`, integer 1-200, default 50; optional `organization`, required for super-admin and must equal the caller's Organization for everyone else. All queries filter by the resolved organization. **Roles:** all reporting roles above.
+**Params:** optional `limit`, integer 1-200, default 50; optional `organization`, required for super-admin and must equal the caller's Organization for everyone else. All queries filter by the resolved organization. Leaders additionally see only runs whose `scope_owner_person_id` equals their own People `_id`. **Roles:** all reporting roles above.
 
 Example request: `GET /reporting/history?limit=10`
 
@@ -894,6 +888,7 @@ Example success response generated from the route:
       "series": []
     },
     "generated_by": "admin-1",
+    "scope_owner_person_id": null,
     "created_at": "2026-10-05T12:00:00Z"
   }
 ]
@@ -903,7 +898,7 @@ Example success response generated from the route:
 
 ## GET /reporting/history/{run_id}
 
-**Params:** `run_id` is a report run UUID; optional `organization`, required for super-admin and must equal the caller's Organization for everyone else. All queries filter by the resolved organization. **Roles:** all reporting roles above; organization-scoped users can only retrieve their Organization's runs.
+**Params:** `run_id` is a report run UUID; optional `organization`, required for super-admin and must equal the caller's Organization for everyone else. All queries filter by the resolved organization. Leaders can retrieve only runs whose `scope_owner_person_id` equals their own People `_id`; guessing another run ID does not bypass this filter. Legacy runs without an owner are hidden from leaders. **Roles:** all reporting roles above.
 
 Example request: `GET /reporting/history/e1b27f2e-7052-4ab5-a5cd-825add094aff`
 
@@ -993,6 +988,7 @@ Example success response generated from the route:
     "series": []
   },
   "generated_by": "admin-1",
+  "scope_owner_person_id": null,
   "created_at": "2026-10-05T12:00:00Z"
 }
 ```
@@ -1001,4 +997,6 @@ Example success response generated from the route:
 
 ## Compatibility and Setup
 
-Existing `/stats/*` contracts and `/report-schedules` remain available. Schedule IDs are translated to the established stored report type names. Apply `migration_reporting_core.sql` in the Supabase project's **SQL Editor** (or run it with `psql` against that same project's database) before calling generate/history. The migration is idempotent and is not applied by this generator.
+Existing `/stats/*` contracts and `/report-schedules` remain available. Schedule IDs are translated to the established stored report type names. Schedule creation requires a person-record owner; each scheduled run is restricted to that owner and descendants. Existing ownerless schedules fail closed and must be assigned an owner before they can run. Scheduled files are in a private Storage bucket and emailed through seven-day signed links.
+
+Apply `migration_reporting_core.sql`, then `migrations/002_scheduled_reports.sql` and `migrations/003_reporting_scope.sql` in the Supabase project's **SQL Editor** (or run them with `psql` against that same project's database) before using history, schedules, or scoped reporting. Migration `003` adds and indexes canonical `People.LeaderPath`, adds snapshot/schedule ownership, and makes the scheduled-report bucket private. Its legacy-path count currently reports **10** `Leader @12` records with no `LeaderPath`; rerun it before backfilling because the count can change. These migrations are not applied by the API.
