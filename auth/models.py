@@ -1,13 +1,14 @@
-from fastapi import FastAPI, HTTPException, Request, APIRouter
+from fastapi import FastAPI, HTTPException, Request, APIRouter, Body, Path
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
-from motor.motor_asyncio import AsyncIOMotorClient
 from dotenv import load_dotenv
 from pydantic import BaseModel, Field, EmailStr, field_validator
 from enum import Enum
-from typing import Optional, List, Literal
-from datetime import datetime
-from bson import ObjectId
+from typing import Optional, List, Literal, Dict
+from datetime import datetime, date
+import uuid
+from urllib.parse import unquote
+
 
 app = FastAPI()
 
@@ -17,43 +18,21 @@ class UserCreate(BaseModel):
     surname: str
     date_of_birth: str
     home_address: str
-    invited_by: str
+    invited_by: Optional[str] = None
+    invited_by_id: Optional[str] = None  
+    leader: Optional[str] = None 
     phone_number: str
     email: EmailStr
     gender: str
     password: str
-    role: Optional[str] = None  # Optional; default to 'user' in logic
+    role: Optional[str] = None
+    organization: Optional[str] = None  
 
 class UserLogin(BaseModel):
     email: EmailStr
     password: str
 
-# ===== Event Models =====
-class EventBase(BaseModel):
-    eventType: str
-    eventName: str
-    date: Optional[datetime] = None
-    time: Optional[str] = None
-    recurring_day: List[str] = Field(default_factory=list)
-    location: str
-    eventLeader: Optional[str] = None
-    description: Optional[str] = None
-    userEmail: Optional[str] = None
-    email: Optional[str] = None
-    
-    # 🔥 CRITICAL: Add these fields
-    isTicketed: Optional[bool] = False
-    isGlobal: Optional[bool] = False
-    hasPersonSteps: Optional[bool] = False
-    priceTiers: Optional[List[dict]] = Field(default_factory=list)
-    leader1: Optional[str] = None
-    leader12: Optional[str] = None
-    price: Optional[float] = None  # For backward compatibility
-
-class EventCreate(EventBase):
-    """Schema for creating events (inherits from EventBase)."""
-    pass
-
+# ===== FIXED Attendee Model =====
 # ===== FIXED Attendee Model =====
 class Attendee(BaseModel):
     id: Optional[str] = None
@@ -65,8 +44,8 @@ class Attendee(BaseModel):
     email: Optional[str] = None
     phone: Optional[str] = None
     decision: Optional[str] = None
-    
-    # 🔥 NEW: Ticketed event payment fields
+    invitedBy: Optional[str] = None
+    priceName: Optional[str] = None
     priceTier: Optional[str] = None
     price: Optional[float] = None
     ageGroup: Optional[str] = None
@@ -74,40 +53,38 @@ class Attendee(BaseModel):
     paymentMethod: Optional[str] = None
     paid: Optional[float] = None
     owing: Optional[float] = None
+    paidAmount: Optional[float] = None 
+    change: Optional[float] = None 
+    checked_in: Optional[bool] = None
+    check_in_date: Optional[str] = None
+    isPersistent: Optional[bool] = None
 
-    @field_validator("fullName", mode="before")
-    def set_fullname(cls, v, info):
-        """If fullName is missing, use name"""
-        if not v and info.data.get("name"):
-            return info.data.get("name")
+    @field_validator("priceName", mode="before")
+    def set_price_name(cls, v, info):
+        if not v and info.data.get("priceTier"):
+            return info.data.get("priceTier")
         return v
 
-
-from pydantic import BaseModel, Field, model_validator
-from typing import List, Optional
-
-# ===== FIXED AttendanceSubmission Model =====
 # ===== IMPROVED AttendanceSubmission Model =====
 class AttendanceSubmission(BaseModel):
     attendees: List[Attendee]
     leaderEmail: str
     leaderName: str
+    leader12: str
     did_not_meet: bool = False
     isTicketed: bool = False
-
-    @model_validator(mode="after")
-    def validate_attendance(self):
-        """
-        ✅ IMPROVED: More flexible validation
-        - If `did_not_meet` is True: attendees should be empty (but don't block if not)
-        - If `did_not_meet` is False: allow empty attendees (frontend might send empty array)
-        """
-        if self.did_not_meet and self.attendees:
-            print(f"⚠️ Warning: did_not_meet is True but attendees list is not empty: {len(self.attendees)} attendees")
-            # Don't raise error, just log it
-        return self
+    invitedBy: Optional[str] = None
+    session_id: str
+    event_id: str
+    event_name: str
+    event_type: Optional[str] = "Cells"  # "Cells" or "Global Events"
     
-# Adding new Person in the Event screen
+
+    @field_validator("attendees", mode="before")
+    def validate_attendance(cls, v, info):
+        if info.data.get("did_not_meet") and v:
+            print(f" Warning: did_not_meet is True but attendees list is not empty: {len(v)} attendees")
+        return v
 class PersonCreate(BaseModel):
     invitedBy: str
     name: str
@@ -118,48 +95,22 @@ class PersonCreate(BaseModel):
     dob: str
     address: str
     leaders: list[str]
+    leader1Id: Optional[str] = None
+    leader12Id: Optional[str] = None
+    leader144Id: Optional[str] = None
     stage: Literal["Win"]
 
-
-# ===== EventTypes =====
+# ===== EventTypes - FIXED =====
 class EventTypeCreate(BaseModel):
+    event_type_id: Optional[str] = None
     name: str
-    isTicketed: Optional[bool] = False
-    isGlobal: Optional[bool] = False
-    hasPersonSteps: Optional[bool] = False
     description: str
-    createdAt: Optional[datetime] = None
-
-
-class EventUpdate(BaseModel):
-    eventType: Optional[str] = None
-    eventName: Optional[str] = None
-    date: Optional[datetime] = None
-    time: Optional[str] = None
-    recurring_day: Optional[List[str]] = None
-    location: Optional[str] = None
-    eventLeader: Optional[str] = None
-    description: Optional[str] = None
-    userEmail: Optional[str] = None
-    status: Optional[str] = None
-    Status: Optional[str] = None
-    attendees: Optional[List[dict]] = None
-    did_not_meet: Optional[bool] = None
-    total_attendance: Optional[int] = None
-    
-    # 🔥 CRITICAL: Add these fields
-    isTicketed: Optional[bool] = None
+    event_category: str = "small_gatherings"  # Default to "Global"
     isGlobal: Optional[bool] = None
+    isTicketed: Optional[bool] = None
+    isTraining: Optional[bool] = None
     hasPersonSteps: Optional[bool] = None
-    priceTiers: Optional[List[dict]] = None
-    leader1: Optional[str] = None
-    leader12: Optional[str] = None
-    price: Optional[float] = None
-
-class EventInDB(EventBase):
-    _id: str  # MongoDB ObjectId as string
-    attendees: List[dict] = []
-    total_attendance: int = 0
+    createdAt: Optional[datetime] = None
 
 # ===== Attendance =====
 class CheckIn(BaseModel):
@@ -181,59 +132,119 @@ class TokenData(BaseModel):
 
 # ===== Event Models =====
 class EventBase(BaseModel):
-    eventType: str
+    eventTypeName: str
     eventName: str
     date: Optional[datetime] = None
     time: Optional[str] = None
-    recurring_day: List[str] = Field(default_factory=list)  # Fixed field name
+    recurring_day: List[str] = Field(default_factory=list)
     location: str
     eventLeader: Optional[str] = None
     description: Optional[str] = None
     isTicketed: bool = False
-    price: Optional[float] = None  # Allow null values
-    userEmail: Optional[str] = None  # Add this field your frontend sends
-    # Add any other fields your frontend might send
+    priceTiers: List[dict] = Field(default_factory=list)
+    userEmail: Optional[str] = None
+    isGlobal: Optional[bool] = None  
+    hasPersonSteps: Optional[bool] = None  
+    eventLeaderEmail: Optional[str] = None  
+    leader1: Optional[str] = None
+    leader12: Optional[str] = None
+    is_active: bool = True
+    deactivation_start: Optional[datetime] = None
+    deactivation_end: Optional[datetime] = None
+    deactivation_reason: Optional[str] = None
+    class_level: Optional[int] = 0
+    total_sessions: Optional[int] = 0
+    required_sessions: Optional[int] = 0
+
 class EventCreate(EventBase):
-    """Schema for creating events (inherits from EventBase)."""
     pass
 
-async def validation_exception_handler(request: Request, exc: RequestValidationError):
-    formatted = [
-        {"field": ".".join(err["loc"][1:]), "message": err["msg"]}
-        for err in exc.errors()
-    ]
-    return JSONResponse(
-        status_code=422,
-        content={"errors": formatted}
-    )
-# ============= PProfile Update =============
+class EventUpdate(BaseModel):
+    eventType: Optional[str] = None
+    eventName: Optional[str] = None
+    date: Optional[datetime] = None
+    time: Optional[str] = None
+    recurring_day: Optional[List[str]] = None
+    location: Optional[str] = None
+    eventLeader: Optional[str] = None
+    description: Optional[str] = None
+    userEmail: Optional[str] = None
+    status: Optional[str] = None
+    Status: Optional[str] = None
+    attendees: Optional[List[dict]] = None
+    did_not_meet: Optional[bool] = None
+    total_attendance: Optional[int] = None
+    isTicketed: Optional[bool] = None
+    isGlobal: Optional[bool] = None
+    hasPersonSteps: Optional[bool] = None
+    priceTiers: Optional[List[dict]] = None
+    leader1: Optional[str] = None
+    leader12: Optional[str] = None
+    price: Optional[float] = None
+    
+    is_active: Optional[bool] = None
+    deactivation_start: Optional[datetime] = None
+    deactivation_end: Optional[datetime] = None
+    deactivation_reason: Optional[str] = None
+
+class CellDeactivateRequest(BaseModel):
+    weeks: int = Field(1, ge=1, le=12, description="Number of weeks to deactivate (1-12)")
+    reason: Optional[str] = Field(None, max_length=200, description="Reason for deactivation")
+
+class CellDeactivateResponse(BaseModel):
+    success: bool
+    message: str
+    weeks: int
+    deactivation_end: datetime
+    cell_count: int
+    
+class EventInDB(EventBase):
+    _id: str
+    attendees: List[dict] = []
+    total_attendance: int = 0
+
+# =========== Profile endpoint==========
+
+class LeaderInfo(BaseModel):
+    id: str
+    name: str
+    surname: str
+    email: str
+    phone_number: Optional[str] = None
 
 class UserProfile(BaseModel):
-    id: str  # stringified ObjectId
+    id: str
     name: str
     surname: str
     date_of_birth: str
     home_address: str
-    invited_by: Optional[str]
+    invited_by: Optional[str] = None
     phone_number: str
     email: EmailStr
     gender: str
     role: Optional[str] = "user"
-
+    organization: Optional[str] = None
+    profile_picture: Optional[str] = None
+    leader_path: Optional[List[str]] = Field(default_factory=list)
+    leaders: Optional[Dict[str, Optional[LeaderInfo]]] = Field(
+        default_factory=lambda: {
+            "leaderAt1": None,
+            "leaderAt12": None,
+            "leaderAt144": None
+        }
+    )
 
 class UserProfileUpdate(BaseModel):
-    name: Optional[str]
-    surname: Optional[str]
-    date_of_birth: Optional[str]  # or date/datetime if you're parsing it
-    home_address: Optional[str]
-    invited_by: Optional[str]
-    phone_number: Optional[str]
-    email: Optional[EmailStr]
-    gender: Optional[str]
-
-
+    name: Optional[str] = None
+    surname: Optional[str] = None
+    date_of_birth: Optional[str] = None
+    home_address: Optional[str] = None
+    invited_by: Optional[str] = None
+    phone_number: Optional[str] = None
+    email: Optional[EmailStr] = None
+    gender: Optional[str] = None
+    organization: Optional[str] = None
 # ===== Cell Events =====
-
 class CellEventCreate(BaseModel):
     service_name: str
     leader_id: str
@@ -260,17 +271,8 @@ class CellEventCreate(BaseModel):
             data["recurring_day"] = data["recurring_day"].capitalize()
         return data
 
-
-
-    def model_dump(self, **kwargs):
-        data = super().model_dump(**kwargs)
-        if data.get("recurring_day"):
-            data["recurring_day"] = data["recurring_day"].capitalize()
-        return data
-
 class AddMemberNamesRequest(BaseModel):
     name: str
-
 
 class RemoveMemberRequest(BaseModel):
     name: str
@@ -288,18 +290,13 @@ class RefreshTokenRequest(BaseModel):
     refresh_token_id: str
     refresh_token: str
 
-
-
-# Nested contacted_person model
+# ===== Task Models =====
 class ContactedPerson(BaseModel):
     name: str
     phone: str
-    email: EmailStr
+    email: Optional[str] = "" 
 
-
-# Main task model
 class TaskModel(BaseModel):
-
     memberID: str
     name: str
     taskType: str
@@ -307,29 +304,26 @@ class TaskModel(BaseModel):
     followup_date: datetime
     status: str
     type: str
-    assignedfor: str
+    assignedfor: Optional[str] = None
+    assigned_to_email: Optional[str] = None
+    assigned_to_user_id: Optional[str] = None
+    created_by_email: Optional[str] = None
+    created_by_name: Optional[str] = None
 
     class Config:
         validate_by_name = True
         arbitrary_types_allowed = True
 
-# --- Pydantic Model ---
+class TaskTypeUpdate(BaseModel):
+    name: str
+
 class TaskTypeIn(BaseModel):
     name: str
 
 class TaskTypeOut(BaseModel):
     id: str
     name: str
-
-# --- Pydantic model for task update ---
-class TaskUpdate(BaseModel):
-    name: str | None = None
-    taskType: str | None = None
-    contacted_person: dict | None = None
-    followup_date: str | None = None
-    status: str | None = None
-    type: str | None = None
-    assignedfor: str | None = None
+    organization: str
 
 class PersonInfo(BaseModel):
     name: Optional[str]
@@ -344,45 +338,7 @@ class TaskUpdate(BaseModel):
     status: Optional[str]
     type: Optional[str]
 
-    # Adding new Person in the Event screen
-class PersonCreate(BaseModel):
-    invitedBy: str
-    name: str
-    surname: str
-    gender: str
-    email: str
-    number: str
-    dob: str
-    address: str
-    leaders: list[str]
-    stage: Literal["Win"]
-
-# Models for profile- dont modify
-class UserProfile(BaseModel):
-    id: str
-    name: str
-    surname: str
-    date_of_birth: Optional[str] = ""
-    home_address: Optional[str] = ""
-    invited_by: Optional[str] = ""
-    phone_number: Optional[str] = ""
-    email: str
-    gender: Optional[str] = ""
-    role: str = "user"
-    profile_picture: Optional[str] = ""
-
-class UserProfileUpdate(BaseModel):
-    name: Optional[str] = None
-    surname: Optional[str] = None
-    date_of_birth: Optional[str] = None
-    home_address: Optional[str] = None
-    invited_by: Optional[str] = None
-    phone_number: Optional[str] = None
-    email: Optional[str] = None
-    gender: Optional[str] = None
-    profile_picture: Optional[str] = None
-    
-
+# ===== User Management =====
 class UserListResponse(BaseModel):
     id: str
     name: str
@@ -391,16 +347,37 @@ class UserListResponse(BaseModel):
     role: str
     date_of_birth: Optional[str] = None
     phone_number: Optional[str] = None
-    address: Optional[str] = None
+    home_address: Optional[str] = None 
     gender: Optional[str] = None
-    invitedBy: Optional[str] = None
+    invited_by: Optional[str] = None  
     leader12: Optional[str] = None
     leader144: Optional[str] = None
     leader1728: Optional[str] = None
     stage: Optional[str] = None
+    Organization: Optional[str] = None  
     created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None  
 class UserList(BaseModel):
     users: List[UserListResponse]
+    total: int
+    skip: int
+    limit: int
+
+class RoleCreate(BaseModel):
+    name: str
+    description: Optional[str] = None
+    permissions: List[str] = []
+    color: Optional[str] = None  # For UI display
+
+class RoleResponse(BaseModel):
+    id: str
+    name: str
+    description: Optional[str] = None
+    permissions: List[str] = []
+    color: Optional[str] = None
+    organization: str
+    created_at: datetime
+    user_count: int = 0
 
 class RoleUpdate(BaseModel):
     role: str
@@ -412,39 +389,118 @@ class PermissionUpdate(BaseModel):
 class MessageResponse(BaseModel):
     message: str
 
+class LeaderStatusResponse(BaseModel):
+    isLeader: bool
+    hasCell: bool
+    canAccessEvents: bool
 
 class UserCreater(BaseModel):
     name: str
     surname: str
-    email: EmailStr
+    email: str
     password: str
-    phone_number: str
-    date_of_birth: str  # Keep as string for flexibility
-    address: str
-    gender: str
-    invitedBy: Optional[str] = ""
-    leader12: Optional[str] = ""
-    leader144: Optional[str] = ""
-    leader1728: Optional[str] = ""
+    phone_number: Optional[str] = None
+    date_of_birth: Optional[date] = None
+    address: Optional[str] = None
+    gender: Optional[str] = None
+    invitedBy: Optional[str] = None
+    leader12: Optional[str] = None
+    leader144: Optional[str] = None
+    leader1728: Optional[str] = None
     stage: Optional[str] = "Win"
-    role: str
+    role: str = "user"
+    organization: Optional[str] = None 
+
 class DecisionType(str, Enum):
     FIRST_TIME = "first_time"
     RECOMMITMENT = "recommitment"
 
+
+class ConsolidationSource(str, Enum):
+    MANUAL = "manual"
+    SERVICE = "service_consolidation"
+    EVENT = "event_consolidation"
+    CELL = "cell_consolidation"
+
 class ConsolidationCreate(BaseModel):
     person_name: str
     person_surname: str
-    person_email: Optional[str] = None
-    person_phone: Optional[str] = None
+    person_email: Optional[str] = ""
+    person_phone: Optional[str] = ""
     decision_type: DecisionType
     decision_date: str
     assigned_to: str
-    notes: Optional[str] = None
+    assigned_to_email: Optional[str] = None
+    leaders: list = Field(default_factory=list)
     event_id: Optional[str] = None
-    leaders: List[str] = []
+    is_check_in: Optional[bool] = False
+    attendance_status: Optional[str] = "checked_in"
+    notes: Optional[str] = ""
+    source: ConsolidationSource = ConsolidationSource.MANUAL
+    task_type: Optional[str] = "consolidation"
+    person_id:str
+    session_id:str
+    event_leader_name:Optional[str] = None
+    event_leader_email: Optional[str] = None
+
 class ConsolidationTask(TaskModel):
     consolidation_id: str
     person_name: str
     person_surname: str
     decision_type: str
+
+# ===== NEW: Organization Models =====
+class OrganizationCreate(BaseModel):
+    name: str
+    address: Optional[str] = None
+    phone: Optional[str] = None
+    email: EmailStr
+
+class OrganizationUpdate(BaseModel):
+    name: Optional[str] = None
+    address: Optional[str] = None
+    phone: Optional[str] = None
+    email: Optional[EmailStr] = None
+
+class OrganizationResponse(BaseModel):
+    id: str
+    name: str
+    address: Optional[str] = None
+    phone: Optional[str] = None
+    email: Optional[str] = None
+    user_count: int
+    created_at: Optional[datetime] = None
+
+class OrganizationList(BaseModel):
+    organizations: List[OrganizationResponse]
+
+# ===== People Response Model =====
+class PeopleResponse(BaseModel):
+    id: str
+    name: str
+    surname: str
+    email: Optional[str] = ""
+    phone: Optional[str] = ""
+    invitedBy: Optional[str] = None
+    organisation: Optional[str] = None
+    leaderId: Optional[str] = None
+    created_at: Optional[str] = None
+
+class PeopleList(BaseModel):
+    people: List[PeopleResponse]
+
+class SupremeAdminCreate(BaseModel):
+    email: EmailStr
+
+class SupremeAdminResponse(BaseModel):
+    id: str
+    email: str
+    name: str
+    surname: str
+    added_by: str
+    added_at: datetime
+    is_supreme_admin: bool
+
+class SupremeAdminList(BaseModel):
+    admins: List[SupremeAdminResponse]
+    total: int

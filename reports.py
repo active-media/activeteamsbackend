@@ -14,7 +14,11 @@ from time import sleep
 from urllib.parse import unquote
 from database import db, events_collection, people_collection, users_collection, tasks_collection ,tasktypes_collection,consolidations_collection, organizations_collection, org_config_collection
 from auth.utils import hash_password, verify_password, get_next_occurrence_single, parse_time_string, get_leader_cell_name_async, create_access_token, decode_access_token , task_type_serializer, get_current_user 
+<<<<<<< HEAD
 from supabase_helpers.supabase_connection import supabase_admin as supabase
+=======
+from supabase_helpers.supabase_connection import supabase
+>>>>>>> master
 import os
 
 

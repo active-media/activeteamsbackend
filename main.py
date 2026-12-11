@@ -164,6 +164,19 @@ def _build_stats_org_filter(current_user: dict) -> Optional[dict]:
     return {"Organization": org, "org_id": current_user.get("org_id")}
 
 
+def _build_stats_user_scope(current_user: dict) -> dict:
+    name = str(current_user.get("name") or "").strip()
+    surname = str(current_user.get("surname") or "").strip()
+    return {
+        "role": current_user.get("role"),
+        "email": current_user.get("email"),
+        "name": f"{name} {surname}".strip(),
+        "is_super": bool(
+            current_user.get("is_supreme_admin")
+            or str(current_user.get("role", "")).lower() == "super_admin"
+        ),
+    }
+
 def get_org_from_user(current_user: dict):
     if current_user.get("role") == "super_admin":
         return None, None, set(), True
@@ -1447,7 +1460,10 @@ async def refresh_token(payload: RefreshTokenRequest = Body(...)):
         }
     except HTTPException:
         raise
+        raise
     except Exception as e:
+        logger.warning(f"Refresh token invalid/expired: {e}")
+        raise HTTPException(status_code=401, detail="Invalid or expired refresh token")
         logger.warning(f"Refresh token invalid/expired: {e}")
         raise HTTPException(status_code=401, detail="Invalid or expired refresh token")
 
@@ -8512,13 +8528,8 @@ async def create_report_schedule(payload: ReportScheduleCreate, current_user: di
     organization = current_user.get("Organization") or current_user.get("organization")
     if not organization:
         raise HTTPException(status_code=403, detail="Organization not associated with user")
-    owner_id = payload.scope_owner_person_id.strip()
-    people = await asyncio.to_thread(load_people_for_organization, {"Organization": organization})
-    if not any(str(person.get("_id") or "").strip() == owner_id for person in people):
-        raise HTTPException(status_code=422, detail="Schedule owner must belong to the selected organization")
     created_by = current_user.get("_id") or current_user.get("id")
     schedule_payload = payload.model_dump(exclude_unset=True)
-    schedule_payload["scope_owner_person_id"] = owner_id
     schedule_payload["report_type"] = _legacy_schedule_type(schedule_payload["report_type"])
     try:
         schedule = await asyncio.to_thread(
@@ -12979,14 +12990,9 @@ async def get_stats_cells(
             None,
             scope.visible_leader_ids,
         )
-    except Exception as e:
         traceback.print_exc()
         raise HTTPException(status_code=500, detail=f"Error fetching Stats cells: {str(e)}")
 
-
-@app.get("/stats/calendar-events")
-async def get_stats_calendar_events(
-    start_date: date = Query(...),
     end_date: date = Query(...),
     scope: ReportScope = Depends(get_report_scope),
 ):
@@ -14255,10 +14261,10 @@ async def get_service_targets(
     """
     List service targets, optionally filtered by week, person, or type.
     """
+<<<<<<< HEAD
     own_org = (scope.org_filter or {}).get("Organization")
     if scope.is_super:
         org_filter = {"Organization": org} if org else None
-    else:
         if org and org.casefold() != str(own_org or "").casefold():
             raise HTTPException(status_code=403, detail="Cannot access targets for another organization")
         org_filter = scope.org_filter
@@ -14267,10 +14273,10 @@ async def get_service_targets(
         week=week,
         org_filter=org_filter,
         visible_leader_ids=scope.visible_leader_ids,
-        person_id=person_id,
-        target_type=target_type,
-    )
-    return {
+=======
+    org_filter = None
+    if org:
+        org_filter = {'Organization': org}
         'status': 'success',
         'targets': result,
     }
@@ -14303,11 +14309,16 @@ async def get_twelve_tasks_targets(
     week: Optional[str] = Query(None),
     person_id: Optional[str] = Query(None),
     org: Optional[str] = Query(None),
+<<<<<<< HEAD
     scope: ReportScope = Depends(get_report_scope),
+=======
+    current_user: dict = Depends(get_current_user),
+>>>>>>> master
 ):
     """
     List Twelve Tasks targets, optionally filtered by week or person.
     """
+<<<<<<< HEAD
     own_org = (scope.org_filter or {}).get("Organization")
     if scope.is_super:
         org_filter = {"Organization": org} if org else None
@@ -14315,6 +14326,22 @@ async def get_twelve_tasks_targets(
         if org and org.casefold() != str(own_org or "").casefold():
             raise HTTPException(status_code=403, detail="Cannot access targets for another organization")
         org_filter = scope.org_filter
+=======
+    org_filter = _build_target_org_filter(current_user)
+    if org_filter is None:
+        is_super = (
+            current_user.get('is_supreme_admin')
+            or current_user.get('role') in {'super_admin', 'supreme_admin'}
+        )
+        if is_super and org:
+            org_filter = {'Organization': org}
+        elif not is_super:
+            organization = current_user.get('Organization') or current_user.get('organization')
+            if organization:
+                org_filter = {'Organization': organization}
+            else:
+                raise HTTPException(status_code=403, detail='Organization not associated with user')
+>>>>>>> master
     query = supabase.table('twelve_tasks_targets').select('*')
     if org_filter:
         query = query.eq('organization', org_filter.get('Organization'))
@@ -14324,6 +14351,7 @@ async def get_twelve_tasks_targets(
         query = query.eq('person_id', person_id)
     result = query.execute()
     targets = result.data or []
+<<<<<<< HEAD
     if scope.visible_leader_ids is not None:
         people = await asyncio.to_thread(load_people_for_organization, org_filter)
         targets = filter_rows_to_visible_people(
@@ -14333,6 +14361,8 @@ async def get_twelve_tasks_targets(
             person_id_keys=("person_id",),
             identity_keys=(),
         )
+=======
+>>>>>>> master
     actuals = {}
     if week and targets:
         target_person_ids = [str(row.get('person_id')) for row in targets if row.get('person_id')]
