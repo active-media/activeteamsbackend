@@ -15,7 +15,6 @@ except ImportError:
         raise RuntimeError("pywebpush is required to send push notifications")
 import secrets
 from supabase import Client
-from supabase_helpers.supabase_connection import supabase
 
 from auth.utils import get_current_user
 from supabase_helpers.supabase_connection import supabase_admin
@@ -175,7 +174,7 @@ def send_event_notification():
 
     if morning:
         rows = (
-            supabase.table("events")
+            supabase_admin.table("events")
             .select("reminder_emails,event_name,event_type_name")
             .not_.is_("reminder_emails", "null")
             .eq("is_active", True)
@@ -186,7 +185,7 @@ def send_event_notification():
         )
     else:
         rows = (
-            supabase.table("events")
+            supabase_admin.table("events")
             .select("reminder_emails,event_name,event_type_name")
             .not_.is_("reminder_emails", "null")
             .eq("is_active", True)

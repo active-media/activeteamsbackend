@@ -31,9 +31,11 @@ def client(monkeypatch):
     app.router.on_shutdown = []
     app.router.lifespan_context = empty_lifespan
     app.dependency_overrides.clear()
+    reporting_routes._report_cache.clear()
     with TestClient(app, raise_server_exceptions=False) as test_client:
         yield test_client
     app.dependency_overrides.clear()
+    reporting_routes._report_cache.clear()
     app.router.on_startup = original_startup
     app.router.on_shutdown = original_shutdown
     app.router.lifespan_context = original_lifespan
@@ -461,6 +463,8 @@ def test_cells_export_fetcher_applies_campus_and_dates(monkeypatch):
 
     supabase = Supabase()
     monkeypatch.setattr("supabase_helpers.supabase_connection.supabase", supabase)
+    monkeypatch.setattr("supabase_helpers.supabase_connection.supabase_admin", supabase)
+    monkeypatch.setattr("supabase_helpers.excel_export.supabase", supabase)
 
     result = excel_export._get_weekly_cells_data(
         {"Organization": "Example Org"}, "2025-02-01", "2025-02-28", campus="North"

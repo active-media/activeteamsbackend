@@ -34,5 +34,12 @@ if not SUPABASE_URL or not SUPABASE_KEY:
 # Anon client — for normal queries (RLS applies)
 supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 
+<<<<<<< HEAD
+# Separate anon client for auth flows (sign-in / refresh). Do NOT reuse the shared
+# `supabase` client for auth flows because sign_in/refresh mutates session state.
+supabase_auth: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
+
+=======
+>>>>>>> master
 # Service role client — bypasses RLS, used for admin operations and auth validation
 supabase_admin: Client = create_client(SUPABASE_URL, SUPABASE_SERVICE_KEY or SUPABASE_KEY)

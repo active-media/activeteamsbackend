@@ -19,7 +19,7 @@ from bson import ObjectId
 from supabase_helpers import report_schedules as report_schedules_helpers
 from supabase_helpers.report_schedule_runner import run_due_schedules
 from supabase_helpers.supabase_client import supabase
-from supabase_helpers.supabase_connection import supabase as supabase_anon, supabase_admin
+from supabase_helpers.supabase_connection import supabase_auth as supabase_anon, supabase_admin
 from supabase_helpers.supabase_connection import supabase as supabase_anon, supabase_admin
 from auth.email_utils import send_reset_email
 from typing import List, Optional, Dict
@@ -8697,13 +8697,12 @@ async def update_report_schedule(schedule_id: str, payload: ReportScheduleUpdate
     if not organization:
         raise HTTPException(status_code=403, detail="Organization not associated with user")
     schedule_payload = payload.model_dump(exclude_unset=True)
-    if "scope_owner_person_id" in schedule_payload:
-        owner_id = (schedule_payload.get("scope_owner_person_id") or "").strip()
-        if owner_id:
-            people = await asyncio.to_thread(load_people_for_organization, {"Organization": organization})
-            if not any(str(person.get("_id") or "").strip() == owner_id for person in people):
-                raise HTTPException(status_code=422, detail="Schedule owner must belong to the selected organization")
-        schedule_payload["scope_owner_person_id"] = owner_id or None
+    if schedule_payload.get("scope_owner_person_id") is not None:
+        owner_id = schedule_payload["scope_owner_person_id"].strip()
+        people = await asyncio.to_thread(load_people_for_organization, {"Organization": organization})
+        if not any(str(person.get("_id") or "").strip() == owner_id for person in people):
+            raise HTTPException(status_code=422, detail="Schedule owner must belong to the selected organization")
+        schedule_payload["scope_owner_person_id"] = owner_id
     if schedule_payload.get("report_type"):
         schedule_payload["report_type"] = _legacy_schedule_type(schedule_payload["report_type"])
     try:
@@ -14423,28 +14422,23 @@ async def get_service_targets(
     target_type: Optional[str] = Query(None),
     scope: ReportScope = Depends(get_report_scope),
 ):
-    """
-    List service targets, optionally filtered by week, person, or type.
-    """
+    """List service targets, optionally filtered by week, person, or type."""
     own_org = (scope.org_filter or {}).get("Organization")
     if scope.is_super:
         org_filter = {"Organization": org} if org else None
-    else:
         if org and org.casefold() != str(own_org or "").casefold():
             raise HTTPException(status_code=403, detail="Cannot access targets for another organization")
+    else:
         org_filter = scope.org_filter
+        if org and org.casefold() != str(own_org or "").casefold():
+            raise HTTPException(status_code=403, detail="Cannot access targets for another organization")
     result = await asyncio.to_thread(
         sb_list_service_targets,
         week=week,
         org_filter=org_filter,
         visible_leader_ids=scope.visible_leader_ids,
-        person_id=person_id,
-        target_type=target_type,
     )
-    return {
-        'status': 'success',
-        'targets': result,
-    }
+    return {"status": "success", "targets": result}
 
 @app.get('/targets/available-weeks', response_model=dict)
 async def get_available_weeks(
@@ -14476,9 +14470,7 @@ async def get_twelve_tasks_targets(
     org: Optional[str] = Query(None),
     scope: ReportScope = Depends(get_report_scope),
 ):
-    """
-    List Twelve Tasks targets, optionally filtered by week or person.
-    """
+    """List Twelve Tasks targets, optionally filtered by week or person."""
     own_org = (scope.org_filter or {}).get("Organization")
     if scope.is_super:
         org_filter = {"Organization": org} if org else None
@@ -14486,6 +14478,7 @@ async def get_twelve_tasks_targets(
         if org and org.casefold() != str(own_org or "").casefold():
             raise HTTPException(status_code=403, detail="Cannot access targets for another organization")
         org_filter = scope.org_filter
+
     query = supabase.table('twelve_tasks_targets').select('*')
     if org_filter:
         query = query.eq('organization', org_filter.get('Organization'))
@@ -14493,17 +14486,8 @@ async def get_twelve_tasks_targets(
         query = query.eq('week_identifier', week)
     if person_id:
         query = query.eq('person_id', person_id)
-    result = query.execute()
-    targets = result.data or []
-    if scope.visible_leader_ids is not None:
-        people = await asyncio.to_thread(load_people_for_organization, org_filter)
-        targets = filter_rows_to_visible_people(
-            targets,
-            scope.visible_leader_ids,
-            people,
-            person_id_keys=("person_id",),
-            identity_keys=(),
-        )
+
+    targets = query.execute().data or []
     actuals = {}
     if week and targets:
         target_person_ids = [str(row.get('person_id')) for row in targets if row.get('person_id')]
@@ -14512,6 +14496,7 @@ async def get_twelve_tasks_targets(
             org_filter=org_filter,
             person_ids=target_person_ids,
         )
+
     transformed = []
     for row in targets:
         transformed.append({
@@ -14524,10 +14509,7 @@ async def get_twelve_tasks_targets(
             'updated_by': row.get('updated_by'),
             'updated_at': row.get('updated_at'),
         })
-    return {
-        'status': 'success',
-        'targets': transformed
-    }
+    return {'status': 'success', 'targets': transformed}
 
 @app.post('/targets/default-twelve-tasks', response_model=dict)
 async def set_default_twelve_tasks_target(
