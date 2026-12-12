@@ -70,7 +70,7 @@ class AttendanceSubmission(BaseModel):
     attendees: List[Attendee]
     leaderEmail: str
     leaderName: str
-    leader12: str
+    leader12: Optional[str] = None
     did_not_meet: bool = False
     isTicketed: bool = False
     invitedBy: Optional[str] = None
