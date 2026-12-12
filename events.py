@@ -914,12 +914,12 @@ async def deactivate_event_type(
         deactivation_end = current_time + timedelta(weeks=weeks)
         
         updates = {
-            # "is_active": False,
-            # "deactivation_start": current_time.isoformat(),
-            # "deactivation_end": deactivation_end.isoformat(),
+            "is_active": False,
+            "deactivation_start": current_time.isoformat(),
+            "deactivation_end": deactivation_end.isoformat(),
             "deactivation_reason": reason,
-            # "last_status_change": current_time.isoformat(),
-            # "is_permanent_deact": False,
+            "last_status_change": current_time.isoformat(),
+            "is_permanent_deact": False,
         }
       
         event = (
