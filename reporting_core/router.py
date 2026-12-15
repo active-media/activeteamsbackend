@@ -15,6 +15,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 
+from auth.utils import get_current_user
 from Reports.twelve_tasks import sb_get_twelve_tasks_report, export_twelve_tasks_xlsx
 from report_exports.training_exports import (
     TRAINING_REPORT_TYPES, build_training_view, build_training_xlsx, load_training,
