@@ -208,6 +208,32 @@ def _organization_scope(scope: ReportScope, organization: str | None) -> ReportS
     return scope
 
 
+async def _apply_scope_view(scope: ReportScope, view: str | None, current_user: dict) -> ReportScope:
+    """Allow admins/super admins to toggle between org-wide and personal/downline view."""
+    mode = str(view or "").strip().lower()
+    if mode not in {"personal", "my", "disciples", "downline", "self"}:
+        return scope
+    role = _normal_role(scope.role)
+    if not (scope.is_super or role == "admin"):
+        return scope
+    try:
+        org_filter = scope.org_filter
+        if not org_filter:
+            organization = current_user.get("Organization") or current_user.get("organization")
+            if organization:
+                org_filter = {"Organization": str(organization).strip()}
+        people = await asyncio.to_thread(load_people_for_organization, org_filter or {})
+        personal = build_report_scope(current_user, people)
+        # Keep selected org context for super admins.
+        if scope.org_filter and personal.org_filter is None:
+            personal = replace(personal, org_filter=scope.org_filter)
+        # If no person record was resolved, return an empty personal scope (not org-wide).
+        return personal
+    except Exception:
+        logger.exception("Unable to resolve personal reporting scope")
+        return replace(scope, visible_leader_ids=set())
+
+
 async def _dashboard_data(scope: ReportScope, period: ResolvedPeriod, campus: str | None) -> dict:
     start, end = _dates(period)
     return await asyncio.to_thread(
@@ -402,9 +428,12 @@ async def get_reporting_dashboard(
     end_date: str | None = Query(None),
     campus: str | None = Query(None, min_length=1, max_length=120),
     organization: str | None = Query(None, min_length=1, max_length=120),
+    view: str | None = Query(None, pattern="^(all|personal|my|disciples|downline|self)$"),
+    current_user: dict = Depends(get_current_user),
     scope: ReportScope = Depends(get_report_scope),
 ):
     scope = _organization_scope(scope, organization)
+    scope = await _apply_scope_view(scope, view, current_user)
     resolved = _resolved_period(period, start_date, end_date)
     cache_key = _report_cache_key(scope, "dashboard", resolved, campus)
     cached = _report_cache.get(cache_key)
@@ -437,9 +466,12 @@ async def get_report(
     organization: str | None = Query(None, min_length=1, max_length=120),
     session_id: UUID | None = Query(None),
     actuals_service: str | None = Query(None, pattern="^(friday|sunday)$"),
+    view: str | None = Query(None, pattern="^(all|personal|my|disciples|downline|self)$"),
+    current_user: dict = Depends(get_current_user),
     scope: ReportScope = Depends(get_report_scope),
 ):
     scope = _organization_scope(scope, organization)
+    scope = await _apply_scope_view(scope, view, current_user)
     resolved = _resolved_period(period, start_date, end_date)
     # The selected global event changes the actuals, so it must be part of the
     # cache key; otherwise a report cached without an event is reused for one.
@@ -462,8 +494,11 @@ async def get_cells_leader_drilldown(
     start_date: str | None = Query(None),
     end_date: str | None = Query(None),
     view: str = Query("downline", alias="scope", pattern="^(downline|direct)$"),
+    report_view: str | None = Query(None, alias="view", pattern="^(all|personal|my|disciples|downline|self)$"),
+    current_user: dict = Depends(get_current_user),
     scope: ReportScope = Depends(get_report_scope),
 ):
+    scope = await _apply_scope_view(scope, report_view, current_user)
     """A leader's cells plus those of every disciple beneath them (or direct disciples only)."""
     resolved = _resolved_period(period, start_date, end_date)
     ensure_visible(scope, leader_id)
@@ -488,8 +523,11 @@ async def get_cells_cell_drilldown(
     period: str | None = Query(None),
     start_date: str | None = Query(None),
     end_date: str | None = Query(None),
+    view: str | None = Query(None, pattern="^(all|personal|my|disciples|downline|self)$"),
+    current_user: dict = Depends(get_current_user),
     scope: ReportScope = Depends(get_report_scope),
 ):
+    scope = await _apply_scope_view(scope, view, current_user)
     """Stats for a single cell."""
     resolved = _resolved_period(period, start_date, end_date)
     try:
@@ -582,9 +620,12 @@ async def export_report(
     organization: str | None = Query(None, min_length=1, max_length=120),
     session_id: UUID | None = Query(None),
     actuals_service: str | None = Query(None, pattern="^(friday|sunday)$"),
+    view: str | None = Query(None, pattern="^(all|personal|my|disciples|downline|self)$"),
+    current_user: dict = Depends(get_current_user),
     scope: ReportScope = Depends(get_report_scope),
 ):
     scope = _organization_scope(scope, organization)
+    scope = await _apply_scope_view(scope, view, current_user)
     resolved = _resolved_period(period, start_date, end_date)
     if report_type not in CATALOG_BY_TYPE:
         raise HTTPException(status_code=404, detail=f"Unknown report_type '{report_type}'")

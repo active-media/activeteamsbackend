@@ -299,7 +299,7 @@ def ensure_visible(scope: "ReportScope", leader_id: str) -> None:
         raise HTTPException(status_code=403, detail="You do not have access to this leader")
 
 
-def build_report_scope(current_user: dict, people: list[dict] | None = None) -> ReportScope:
+def build_report_scope(current_user: dict, people: list[dict] | None = None, *, force_personal: bool = False) -> ReportScope:
     role = str(current_user.get("role") or "").strip()
     normalized_role = _normal_role(role)
     is_super = _is_true(current_user.get("is_supreme_admin")) or normalized_role in {"superadmin", "supremeadmin"}
@@ -312,11 +312,11 @@ def build_report_scope(current_user: dict, people: list[dict] | None = None) -> 
     if not is_super and not str(organization or "").strip():
         raise HTTPException(status_code=403, detail="Organization not associated with user")
 
-    if is_super:
+    if is_super and not force_personal:
         return ReportScope(None, True, role, user_id, None)
 
-    org_filter = {"Organization": str(organization).strip()}
-    if normalized_role == "admin":
+    org_filter = {"Organization": str(organization).strip()} if str(organization or "").strip() else None
+    if normalized_role == "admin" and not force_personal:
         return ReportScope(org_filter, False, role, user_id, None)
     if people is None:
         return ReportScope(org_filter, False, role, user_id, set())
@@ -324,6 +324,8 @@ def build_report_scope(current_user: dict, people: list[dict] | None = None) -> 
     root = _find_root(current_user, people)
     root_id = str((root or {}).get("_id") or "").strip()
     leader_ids = visible_person_ids(root_id, people)
+    if not leader_ids and root_id:
+        leader_ids = {root_id}
     return ReportScope(org_filter, False, role, user_id, leader_ids, root_id or None)
 
 

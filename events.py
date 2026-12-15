@@ -3325,13 +3325,12 @@ async def create_consolidation(
 
 
         def normalize_leader_path(person: dict) -> str | None:
-            # 1. Safely retrieve the leader path using your fallback chain
-            raw_path = (
-                # person.get("LeaderPath[3]")
-                # or person.get("LeaderPath[2]")
-                person.get("LeaderPath[1]")
-                # or person.get("LeaderPath[0]")
-            )
+            """
+            Consolidation/new-person follow-up assignment:
+            - prefer Leader @12 (LeaderPath[1])
+            - fallback to Leader @1 (LeaderPath[0])
+            """
+            raw_path = person.get("LeaderPath[1]") or person.get("LeaderPath[0]")
 
             if raw_path is None:
                 return None
@@ -3350,13 +3349,26 @@ async def create_consolidation(
 
         direct_leader_path = normalize_leader_path(person)
 
+        task_type = (consolidation.task_type or "").strip().lower().replace(" ", "_")
+        is_new_person_task = task_type in {"service_follow_up", "new_person"}
+
         leader_details = {}
         print("has leader path", direct_leader_path)
-        if not direct_leader_path:
+
+        # Assignment rules:
+        # - New person follow-up tasks: assign to Leader @12 (fallback Leader @1/event leader).
+        # - Regular consolidation tasks: assign to the logged-in user capturing the consolidation (reassignable later).
+        if not is_new_person_task:
+            leader_details["email"] = (current_user.get("email") or "").strip().lower()
+            leader_details["full_name"] = f"{current_user.get('name', '')} {current_user.get('surname', '')}".strip() or consolidation.event_leader_name
+            leader_details["person_id"] = current_user.get("person_id") or current_user.get("_id")
+            leader_details["_id"] = current_user.get("_id") or current_user.get("person_id")
+        elif not direct_leader_path:
             #assign to event leader if no direct leader found
-            leader_details["email"] = consolidation.event_leader_email
+            leader_details["email"] = (consolidation.event_leader_email or "").strip().lower()
             leader_details["full_name"] = consolidation.event_leader_name
             leader_details["person_id"] = current_user.get("person_id")
+            leader_details["_id"] = current_user.get("_id")
         else:
             direct_leader = None
             def is_valid_uuid(val: str, version: int = 4) -> bool:
@@ -3389,19 +3401,26 @@ async def create_consolidation(
                     # Safely grab the first item if data exists
                     if response.data:
                         direct_leader = response.data[0]
-                        leader_details["email"] = direct_leader.get("Email")
-                        leader_details["full_name"] = f"{direct_leader.get('Name', '')} {direct_leader.get('Surname', '')}"
+                        leader_details["email"] = (direct_leader.get("Email") or "").strip().lower()
+                        leader_details["full_name"] = f"{direct_leader.get('Name', '')} {direct_leader.get('Surname', '')}".strip()
                         leader_details["person_id"] = direct_leader.get("person_id")
+                        leader_details["_id"] = direct_leader.get("_id")
                     else:
-                        leader_details["email"] = consolidation.event_leader_email,
+                        leader_details["email"] = (consolidation.event_leader_email or "").strip().lower()
                         leader_details["full_name"] = consolidation.event_leader_name
-                        leader_details["person_id"] = current_user.get("person_id"),
+                        leader_details["person_id"] = current_user.get("person_id")
+                        leader_details["_id"] = current_user.get("_id")
                 except Exception as e:
                     print(f"Error querying direct leader: {e}")
+                    leader_details["email"] = (consolidation.event_leader_email or "").strip().lower()
+                    leader_details["full_name"] = consolidation.event_leader_name
+                    leader_details["person_id"] = current_user.get("person_id")
+                    leader_details["_id"] = current_user.get("_id")
             else:
-                leader_details["email"] = consolidation.event_leader_email,
+                leader_details["email"] = (consolidation.event_leader_email or "").strip().lower()
                 leader_details["full_name"] = consolidation.event_leader_name
-                leader_details["person_id"] = current_user.get("person_id"),
+                leader_details["person_id"] = current_user.get("person_id")
+                leader_details["_id"] = current_user.get("_id")
 
 
         decision_type = "First Time" if consolidation.decision_type == "first_time" else "Recommitment"
@@ -3420,8 +3439,6 @@ async def create_consolidation(
                 notes = "Gave life during service"
                 source_display = "Service"
                 description = "Consolidation task gave life during service"
-        task_type = (consolidation.task_type or "").strip().lower().replace(" ", "_")
-        is_new_person_task = task_type in {"service_follow_up", "new_person"}
         if is_new_person_task:
             description = "New person consolidation task"
             notes = "New person added during consolidation"
@@ -3706,29 +3723,59 @@ async def get_last_attendance(
 @router.delete("/events/{event_id}/{event_name}/{event_type}")
 async def delete_event(event_id: str = Path(...), event_name: str = Path(...), event_type: str = Path(...)):
     try:
-        print("PAYLOAD",event_id,event_name,event_type)
+        print("PAYLOAD", event_id, event_name, event_type)
+
+        # Resolve event first so deletion works even when frontend passes a display type/name variant.
+        event_resp = (
+            supabase.table("events")
+            .select("event_id,event_name,event_type_name,event_type_id,is_ticketed,Event_Category")
+            .eq("event_id", event_id)
+            .limit(1)
+            .execute()
+        )
+        event_row = (event_resp.data or [None])[0]
+
+        # Determine attendee table from event metadata (fallback to path param).
+        raw_type = str((event_row or {}).get("event_type_name") or event_type or "").strip().lower()
+        raw_cat = str((event_row or {}).get("Event_Category") or (event_row or {}).get("event_category") or "").strip().lower()
+        is_ticketed = bool((event_row or {}).get("is_ticketed"))
+
         table = "event_small_gatherings"
-        match event_type:
-            case  "Cells":
-                table = "event_small_gatherings"
-            case "Global Event":
-                table = "event_service_attendees"
-            case _:
-                table = "event_small_gatherings"
+        if is_ticketed or "ticket" in raw_type or "ticket" in raw_cat:
+            table = "event_ticketed_attendees"
+        elif "training" in raw_type or "training" in raw_cat:
+            table = "event_training_attendance"
+        elif "service" in raw_type or "global" in raw_type or "service" in raw_cat:
+            table = "event_service_attendees"
+        elif "cell" in raw_type or "small" in raw_cat:
+            table = "event_small_gatherings"
+
+        # Best-effort cleanup across possible attendee tables too (handles type mismatches/legacy rows).
+        cleanup_tables = {table, "event_small_gatherings", "event_service_attendees", "event_ticketed_attendees", "event_training_attendance"}
+        for t in cleanup_tables:
+            try:
+                supabase.table(t).delete().eq("event_id", event_id).execute()
+            except Exception as table_err:
+                print(f"Warning: failed deleting from {t} for event {event_id}: {table_err}")
 
         supabase.table("event_consolidations").delete().eq("event_id", event_id).execute()
-        supabase.table(table).delete().eq("event_id", event_id).execute()
         deleted_event_sessions = supabase.table("event_sessions").delete().eq("event_id", event_id).execute().data
         deleted_event = supabase.table("events").delete().eq("event_id", event_id).execute().data
-        
-        
-        if len(deleted_event) >= 1:
+
+        if len(deleted_event or []) >= 1:
             print(f" Successfully deleted event: {event_id}")
-            return {"message": "Event deleted successfully"}
-        else:
-            print(f" Delete operation failed for: {event_id}")
-            raise HTTPException(status_code=500, detail="Failed to delete event")
-            
+            return {"message": "Event deleted successfully", "event_id": event_id}
+
+        # If no row returned, confirm whether it still exists.
+        still_exists = (
+            supabase.table("events").select("event_id").eq("event_id", event_id).limit(1).execute().data or []
+        )
+        if not still_exists:
+            return {"message": "Event already deleted", "event_id": event_id}
+
+        print(f" Delete operation failed for: {event_id}")
+        raise HTTPException(status_code=500, detail="Failed to delete event")
+
     except HTTPException:
         raise
     except Exception as e:
