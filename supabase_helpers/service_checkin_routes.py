@@ -102,6 +102,97 @@ def _parse_event_id(event_id: str) -> tuple[str, Optional[str]]:
     parts = event_id.split("_", 1)
     return parts[0], parts[1] if len(parts) > 1 else None
 
+
+def _attach_attendee_leaders(
+    rows: list[dict],
+    attendees: list[dict],
+    profile_cache: Optional[dict[str, Optional[dict]]] = None,
+) -> None:
+    """Enrich history rows from attendees, then fall back to each person's profile."""
+    leaders_by_identifier: dict[tuple[str, str], dict] = {}
+    identifier_fields = ("person_id", "mongo_person_id", "mongo_id")
+    leader_field_aliases = {
+        "leader_at_1": ("leader_at_1", "leader1", "Leader @1"),
+        "leader_at_12": ("leader_at_12", "leader12", "Leader @12"),
+        "leader_at_144": ("leader_at_144", "leader144", "Leader @144"),
+    }
+    profile_cache = profile_cache if profile_cache is not None else {}
+
+    def leader_values(source: dict) -> dict:
+        values = {}
+        for field, aliases in leader_field_aliases.items():
+            values[field] = next(
+                (source.get(alias) for alias in aliases if source.get(alias)),
+                None,
+            )
+        return values
+
+    for attendee in attendees:
+        leaders = leader_values(attendee)
+
+        for field in identifier_fields:
+            value = attendee.get(field)
+            if value:
+                leaders_by_identifier[
+                    ("identifier", str(value).strip().casefold())
+                ] = leaders
+        email = attendee.get("email")
+        if email:
+            leaders_by_identifier[("email", str(email).strip().casefold())] = leaders
+
+    for row in rows:
+        leaders = None
+        for field in identifier_fields:
+            value = row.get(field)
+            if value:
+                leaders = leaders_by_identifier.get(
+                    ("identifier", str(value).strip().casefold())
+                )
+                if leaders:
+                    break
+        if not leaders:
+            email = row.get("email") or row.get("person_email")
+            if email:
+                leaders = leaders_by_identifier.get(("email", str(email).strip().casefold()))
+        if not leaders:
+            leaders = {}
+        for field, value in leaders.items():
+            if (not row.get(field) or str(row[field]).strip() == "-") and value:
+                row[field] = value
+
+        missing_fields = [
+            field
+            for field in leader_field_aliases
+            if not row.get(field) or str(row[field]).strip() == "-"
+        ]
+        if not missing_fields:
+            continue
+
+        for field in identifier_fields:
+            person_id = row.get(field)
+            if not person_id:
+                continue
+            cache_key = str(person_id).strip().casefold()
+            if cache_key not in profile_cache:
+                profile_cache[cache_key] = get_person_leader_fields(person_id)
+            profile = profile_cache[cache_key]
+            if not profile:
+                continue
+
+            for leader_field, value in leader_values(profile).items():
+                if (
+                    (not row.get(leader_field) or str(row[leader_field]).strip() == "-")
+                    and value
+                ):
+                    row[leader_field] = value
+
+            if all(
+                row.get(leader_field) and str(row[leader_field]).strip() != "-"
+                for leader_field in leader_field_aliases
+            ):
+                break
+
+
 import uuid
 async def _get_event_or_404(base_event_id: str):
     """Fetch a MongoDB event document or raise 404."""
@@ -1798,6 +1889,9 @@ async def get_service_checkin_events(
             )
             attendees = attendee_resp.data or []
             
+        profile_cache: dict[str, Optional[dict]] = {}
+        _attach_attendee_leaders(attendees, attendees, profile_cache)
+
         new_people_resp = (
             supabase.table("event_new_people")
             .select("*")
@@ -1808,12 +1902,7 @@ async def get_service_checkin_events(
         #     new_people_resp = new_people_resp.eq("session_date", session_date)
         new_people = new_people_resp.execute().data or []
         print('NEW PEOPLE RESP ======================>>>>>>>>>>>>>.', new_people)
-        for i in new_people:
-            for attendee in attendees:
-                if i.get("person_id") == attendee.get("person_id"):
-                    i["leader_at_1"] = attendee.get("leader_at_1")
-                    i["leader_at_12"] = attendee.get("leader_at_12")
-                    i["leader_at_144"] = attendee.get("leader_at_144")
+        _attach_attendee_leaders(new_people, attendees, profile_cache)
 
         cons_resp = (
             supabase.table("event_consolidations")
@@ -1823,12 +1912,7 @@ async def get_service_checkin_events(
         # if session_date:
         #     cons_resp = cons_resp.eq("session_date", session_date)
         consolidations = cons_resp.execute().data or []
-        for i in consolidations:
-            for attendee in attendees:
-                if i.get("person_id") == attendee.get("person_id"):
-                    i["leader_at_1"] = attendee.get("leader_at_1")
-                    i["leader_at_12"] = attendee.get("leader_at_12")
-                    i["leader_at_144"] = attendee.get("leader_at_144")
+        _attach_attendee_leaders(consolidations, attendees, profile_cache)
 
         event_payload = {
             **base_event,
