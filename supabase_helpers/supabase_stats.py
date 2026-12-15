@@ -70,6 +70,36 @@ _STATUS_COMPLETED_LIST = list(_STATUS_COMPLETED)
 # The three cell-type values we match against events.event_type_name
 _CELL_TYPE_VALUES = ["Cells", "cells", "CELLS","School Cell"]
 
+# Columns the Stats task queries need (kept in one place so every task query
+# returns the same shape).
+_TASK_SELECT = (
+    "_id, name, taskType, followup_date, completedAt, created_at, "
+    "status, assignedfor, assigned_to_email, type, "
+    "contacted_person_name, contacted_person_email, contacted_person_phone, "
+    "is_consolidation_task, consolidation_source, source_display, "
+    "person_name, person_surname, decision_display_name, priority"
+)
+
+# Mirrors the special-task OR filter in GET /tasks/my-special-tasks.  Daily
+# Tasks merges those rows into its list, so the Stats list must include them
+# too or the two pages disagree whenever special/consolidation tasks exist.
+_SPECIAL_TASK_FILTER = (
+    "is_consolidation_task.eq.true,"
+    '"taskType".ilike.consolidation,'
+    '"taskType".ilike.service follow up,'
+    '"taskType".ilike.cell consolidation,'
+    '"taskType".ilike.New Person,'
+    "consolidation_source.eq.cell_consolidation,"
+    "consolidation_source.eq.service_consolidation"
+)
+
+# The frontend builds its "today / this week / this month" ranges on the
+# South-African calendar, so period tokens must be resolved on the same
+# calendar.  Resolving them in UTC made "today" (and week/month boundaries)
+# point at the previous day until 02:00 SAST, which is why the Stats task
+# count could disagree with the Daily Tasks list.
+_SAST = ZoneInfo("Africa/Johannesburg")
+
 
 # ---------------------------------------------------------------------------
 # Internal helpers
@@ -110,8 +140,13 @@ def _period_range(
             next_month = datetime(year, month + 1, 1, tzinfo=timezone.utc)
         return start, next_month - timedelta(microseconds=1)
 
-    now = datetime.now(timezone.utc)
-    today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    # Resolve relative tokens on the SAST calendar (see _SAST above), then
+    # represent the day as UTC midnights so downstream date maths keeps
+    # working exactly as before.
+    local_today = datetime.now(_SAST).date()
+    today = datetime(
+        local_today.year, local_today.month, local_today.day, tzinfo=timezone.utc
+    )
 
     if period in ("today", "daily"):
         return today, today.replace(hour=23, minute=59, second=59, microsecond=999_999)
@@ -169,6 +204,58 @@ def _period_range(
 def _iso(dt: datetime) -> str:
     """Return an ISO-8601 string with timezone offset (Supabase-compatible)."""
     return dt.isoformat()
+
+
+def _task_day(value) -> str:
+    """Calendar day (YYYY-MM-DD) encoded at the start of an ISO timestamp."""
+    return str(value or "").strip()[:10]
+
+
+def _day_in_range(value, start_day: str, end_day: str) -> bool:
+    """True when the timestamp's calendar day falls inside an inclusive range.
+
+    This mirrors the ``gte("followup_date", start_date)`` /
+    ``lte("followup_date", "<end_date>T23:59:59.999999")`` filter used by
+    GET /tasks, so the Stats page and the Daily Tasks page agree on which
+    tasks belong to a period.
+    """
+    day = _task_day(value)
+    return bool(day) and start_day <= day <= end_day
+
+
+def _sast_day(value) -> str:
+    """Calendar day (YYYY-MM-DD) of an ISO timestamp in SAST.
+
+    GET /tasks/my-special-tasks compares ``created_at`` against the SAST
+    calendar, so the Stats merge must use the same day to stay in sync.
+    """
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return raw[:10]
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(_SAST).date().isoformat()
+
+
+def _task_is_overdue(task: dict, now_utc: datetime) -> bool:
+    """Mirror the overdue check in GET /tasks/my-special-tasks."""
+    status = (task.get("status") or "").strip().lower()
+    if status in ("completed", "done", "closed", "finished", "cancelled", "deleted"):
+        return False
+    raw = task.get("followup_date") or task.get("created_at")
+    if not raw:
+        return False
+    try:
+        due = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if due.tzinfo is None:
+        due = due.replace(tzinfo=timezone.utc)
+    return due < now_utc
 
 
 def _apply_org(query, org_filter: Optional[dict]):
@@ -1164,25 +1251,25 @@ def sb_get_dashboard_quick(
     Supabase replacement for GET /stats/dashboard-quick.
 
     Replicates every count_documents / aggregate call from the MongoDB version.
-    The task-type breakdown is computed in Python from a single broad fetch
-    (avoids running ~10 separate count queries against the Tasks table).
+    The task-type breakdown is computed in Python from a single fetch of the
+    tasks due in the period (avoids running ~10 separate count queries).
     """
     start, end = _period_range(period)
     start_iso, end_iso = _iso(start), _iso(end)
+    start_day, end_day = start.date().isoformat(), end.date().isoformat()
 
-    # ── Fetch all Tasks touching the period in ONE query ─────────────────────
-    # We use .or_() with a broad date window, then filter in Python.
-    # Supabase .or_() format: "col.op.value,col.op.value"
+    # ── Fetch the Tasks due in the period in ONE query ───────────────────────
+    # Use exactly the same followup_date range as GET /tasks so the Stats
+    # page and the Daily Tasks page show the same individual tasks.  Tasks
+    # that were only *created* or *completed* in the period are intentionally
+    # not part of this list.
     period_Tasks_q = (
         supabase.table("Tasks")
         .select(
             "_id, taskType, status, followup_date, completedAt, created_at, assignedfor, assigned_to_email"
         )
-        .or_(
-            f"followup_date.gte.{start_iso},"
-            f"completedAt.gte.{start_iso},"
-            f"created_at.gte.{start_iso}"
-        )
+        .gte("followup_date", start_day)
+        .lte("followup_date", f"{end_day}T23:59:59.999999")
     )
     period_Tasks_q = _apply_org(period_Tasks_q, org_filter)
     period_Tasks_raw = period_Tasks_q.execute().data or []
@@ -1202,23 +1289,15 @@ def sb_get_dashboard_quick(
 
         due_iso  = t.get("followup_date") or ""
         comp_iso = t.get("completedAt")   or ""
-        cre_iso  = t.get("created_at")     or ""
 
-        # "touches the period" check (mirrors the $or in the MongoDB query)
-        touches = (
-            (due_iso  and start_iso <= due_iso  <= end_iso) or
-            (comp_iso and start_iso <= comp_iso <= end_iso) or
-            (cre_iso  and start_iso <= cre_iso  <= end_iso)
-        )
-        if not touches:
+        # Membership is based on the due date only (same as GET /tasks).
+        if not _day_in_range(due_iso, start_day, end_day):
             continue
 
         total_Tasks_in_period += 1
 
-        is_due         = bool(due_iso  and start_iso <= due_iso  <= end_iso)
-        is_comp_period = bool(
-            is_completed and comp_iso and start_iso <= comp_iso <= end_iso
-        )
+        is_due         = True
+        is_comp_period = is_completed and _day_in_range(comp_iso, start_day, end_day)
 
         # "due in period and not yet complete"
         if is_due and not is_completed:
@@ -1272,6 +1351,27 @@ def sb_get_dashboard_quick(
         )
         completed_rows = _filter_task_rows(completed_rows, visible_leader_ids, org_filter)
         total_completed = len(completed_rows)
+
+    # ── Total Tasks (all time) — denominator for overallCompletionRate ───────
+    all_total_q = supabase.table("Tasks").select("_id", count="exact")
+    all_total_q = _apply_org(all_total_q, org_filter)
+    if visible_leader_ids is None:
+        total_Tasks_all = all_total_q.execute().count or 0
+    else:
+        total_Tasks_all = len(
+            _filter_task_rows(
+                _execute_all_pages(
+                    lambda: _apply_org(
+                        supabase.table("Tasks").select(
+                            "_id, assignedfor, assigned_to_email"
+                        ),
+                        org_filter,
+                    )
+                ),
+                visible_leader_ids,
+                org_filter,
+            )
+        )
 
     # ── Consolidation-specific counts ─────────────────────────────────────────
     cons_total_q = (
@@ -1381,8 +1481,8 @@ def sb_get_dashboard_quick(
             if Tasks_due_in_period else 0
         ),
         "overallCompletionRate": (
-            round(total_completed / total_Tasks_in_period * 100, 2)
-            if total_Tasks_in_period else 0
+            round(total_completed / total_Tasks_all * 100, 2)
+            if total_Tasks_all else 0
         ),
         "taskTypeBreakdown":      task_type_stats,
         "totalTaskTypesFound":    len(task_type_stats),
@@ -1411,12 +1511,17 @@ def sb_get_dashboard_comprehensive(
     Supabase replacement for GET /stats/dashboard-comprehensive.
 
     The MongoDB version used a large aggregation pipeline to group Tasks by
-    assignedfor.  Here we fetch all Tasks touching the period in one query
-    and do the grouping in Python — same output shape, no pipeline needed.
+    assignedfor.  Here we fetch the Tasks due in the period and do the
+    grouping in Python — same output shape, no pipeline needed.
+
+    Period membership is based on ``followup_date`` (the due date), exactly
+    like GET /tasks.  This keeps the task list on the Stats page and the
+    Daily Tasks page in agreement; tasks that were merely created or
+    completed inside the period are not added to the list.
     """
     start, end = _period_range(period, start_date, end_date)
-    start_iso, end_iso = _iso(start), _iso(end)
-    overdue_end_date = datetime.now().strftime("%Y-%m-%d")
+    start_day, end_day = start.date().isoformat(), end.date().isoformat()
+    overdue_end_date = datetime.now(_SAST).date().isoformat()
 
     # ── Overdue cells ─────────────────────────────────────────────────────────
    
@@ -1459,26 +1564,51 @@ def sb_get_dashboard_comprehensive(
         for c in overdue_cells_raw
     ]
 
-    # ── Fetch all Tasks touching the period ───────────────────────────────────
-    task_q = (
-        supabase.table("Tasks")
-        .select(
-            "_id, name, taskType, followup_date, completedAt, created_at, "
-            "status, assignedfor, assigned_to_email, type, "
-            "contacted_person_name, contacted_person_email, contacted_person_phone, "
-            "is_consolidation_task, consolidation_source, source_display, "
-            "person_name, person_surname, decision_display_name, priority"
+    # ── Fetch the Tasks due in the period ─────────────────────────────────────
+    # Same date range as GET /tasks so both pages select identical rows.
+    def _period_tasks_query():
+        return _apply_org(
+            supabase.table("Tasks")
+            .select(_TASK_SELECT)
+            .gte("followup_date", start_day)
+            .lte("followup_date", f"{end_day}T23:59:59.999999"),
+            org_filter,
         )
-        .or_(
-            f"followup_date.gte.{start_iso},"
-            f"completedAt.gte.{start_iso},"
-            f"created_at.gte.{start_iso}"
+
+    # GET /tasks/my-special-tasks additionally lists special/consolidation
+    # tasks that were created in the period (SAST) or are overdue, even when
+    # their followup_date falls outside it.  Fetch the same rows so the Stats
+    # list matches the Daily Tasks list.
+    def _special_tasks_query():
+        return _apply_org(
+            supabase.table("Tasks")
+            .select(_TASK_SELECT)
+            .or_(_SPECIAL_TASK_FILTER)
+            .neq("source_display", "Manual"),
+            org_filter,
         )
-        .limit(5000)
-    )
-    task_q = _apply_org(task_q, org_filter)
-    all_Tasks_raw = task_q.execute().data or []
+
+    all_Tasks_raw = _execute_all_pages(_period_tasks_query)
     all_Tasks_raw = _filter_task_rows(all_Tasks_raw, visible_leader_ids, org_filter)
+
+    period_task_ids = {
+        str(t.get("_id")) for t in all_Tasks_raw if t.get("_id") is not None
+    }
+    now_utc = datetime.now(timezone.utc)
+    special_raw = _execute_all_pages(_special_tasks_query)
+    special_raw = _filter_task_rows(special_raw, visible_leader_ids, org_filter)
+    for task in special_raw:
+        task_id = str(task.get("_id")) if task.get("_id") is not None else ""
+        if task_id and task_id in period_task_ids:
+            continue
+        created_day = _sast_day(task.get("created_at"))
+        created_in_period = bool(created_day) and start_day <= created_day <= end_day
+        if not (created_in_period or _task_is_overdue(task, now_utc)):
+            continue
+        task["__special_period_only"] = True
+        all_Tasks_raw.append(task)
+        if task_id:
+            period_task_ids.add(task_id)
 
     # ── Group Tasks by assignedfor (mirrors MongoDB $group stage) ─────────────
     groups: dict[str, list[dict]] = defaultdict(list)
@@ -1500,19 +1630,14 @@ def sb_get_dashboard_comprehensive(
         comp_iso = t.get("completedAt")   or ""
         cre_iso  = t.get("created_at")     or ""
 
-        # Restrict to Tasks that actually touch this period
-        touches = (
-            (due_iso  and start_iso <= due_iso  <= end_iso) or
-            (comp_iso and start_iso <= comp_iso <= end_iso) or
-            (cre_iso  and start_iso <= cre_iso  <= end_iso)
-        )
-        if not touches:
+        # The task belongs to the period when its due date does.  Special
+        # tasks merged from /tasks/my-special-tasks can sit outside the due
+        # window, so they are allowed through without counting as "due".
+        is_due = _day_in_range(due_iso, start_day, end_day)
+        if not is_due and not t.get("__special_period_only"):
             continue
 
-        is_due         = bool(due_iso  and start_iso <= due_iso  <= end_iso)
-        is_comp_period = bool(
-            is_completed and comp_iso and start_iso <= comp_iso <= end_iso
-        )
+        is_comp_period = is_completed and _day_in_range(comp_iso, start_day, end_day)
 
         clean = {
             "_id":           str(t.get("_id") or ""),

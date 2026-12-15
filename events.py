@@ -3081,7 +3081,8 @@ async def update_persistent_attendees(
             person_id = attendee_data.get("person_id") or attendee_data.get("id")
             print("Removing associate from", table_name, "person_id=", person_id, "event_id=", event_id)
             if person_id:
-                supabase.table(table_name).delete().eq("person_id", person_id).eq("event_id", event_id).execute()
+                updated = supabase.table(table_name).update({"is_persistent": False}).eq("person_id", person_id).eq("event_id", event_id).execute()
+                print("UPDATED", updated.data, updated.count)
 
         return {
             "success": True,
@@ -3576,6 +3577,7 @@ async def get_persistent_attendees(
     
         persistent_attendees = supabase.rpc(query_function, per_params).execute().data
         attendees = supabase.table(table).select("*").eq("session_id",session_id).eq("is_checked_in",True).execute().data
+      
         
 
 
@@ -3704,15 +3706,21 @@ async def get_last_attendance(
         raise HTTPException(status_code=500, detail=str(e))     
 
 @router.delete("/events/{event_id}/{event_name}/{event_type}")
-async def delete_event(event_id: str = Path(...), event_name: str = Path(...), event_type: str = Path(...)):
+async def delete_event(event_id: str = Path(...), event_name: str = Path(...), event_type: str = Path(...),current_user: dict = Depends(get_current_user)):
     try:
         print("PAYLOAD",event_id,event_name,event_type)
         table = "event_small_gatherings"
-        match event_type:
-            case  "Cells":
+
+        event_type_category = _get_event_type_category(event_type, current_user.get("org_id"))
+        match event_type_category:
+            case "small_gatherings":
                 table = "event_small_gatherings"
-            case "Global Event":
+            case "service":
                 table = "event_service_attendees"
+            case 'ticketed':
+                table = "event_ticketed_attendees"
+            case 'training':
+                table = "event_training_attendance"
             case _:
                 table = "event_small_gatherings"
 
