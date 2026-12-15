@@ -52,6 +52,7 @@ from .schemas import (
     ReportRunRecord,
 )
 from .scope import ReportScope, downline_ids, ensure_visible, get_report_scope, load_scope_people
+from auth.utils import get_current_user
 
 
 logger = logging.getLogger(__name__)

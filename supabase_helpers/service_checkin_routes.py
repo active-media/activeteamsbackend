@@ -677,34 +677,40 @@ async def service_checkin_remove_person(
             }
 
         # ── Remove new visitor ───────────────────────────────────────────────
-        elif checkin_type == "new_person":
+        elif checkin_type in ("new_person", "new_people"):
             mongo_id = remove_data.get("mongo_id")
-            if not mongo_id:
+            person_id = remove_data.get("person_id") or remove_data.get("id")
+            if not mongo_id and not person_id:
                 raise HTTPException(
                     status_code=400,
-                    detail="mongo_id is required for new person removal",
+                    detail="mongo_id or person_id is required for new person removal",
                 )
 
-            existing = (
+            q = (
                 supabase.table("event_new_people")
-                .select("id, name, surname, session_date")
+                .select("id, name, surname, session_date, mongo_id, person_id")
                 .eq("event_id", sb_event_id)
-                .eq("mongo_id", mongo_id)
-                .limit(1)
-                .execute()
             )
+            if mongo_id:
+                q = q.eq("mongo_id", mongo_id)
+            else:
+                q = q.eq("person_id", person_id)
+            existing = q.limit(1).execute()
             if not existing.data:
                 raise HTTPException(status_code=404, detail="Visitor not found")
             visitor = existing.data[0]
             session_date = visitor.get("session_date")
+            resolved_mongo_id = visitor.get("mongo_id") or mongo_id
+            resolved_person_id = visitor.get("person_id") or person_id
 
-            delete_resp = (
-                supabase.table("event_new_people")
-                .delete()
-                .eq("event_id", sb_event_id)
-                .eq("mongo_id", mongo_id)
-                .execute()
-            )
+            del_q = supabase.table("event_new_people").delete().eq("event_id", sb_event_id)
+            if resolved_mongo_id:
+                del_q = del_q.eq("mongo_id", resolved_mongo_id)
+            elif resolved_person_id:
+                del_q = del_q.eq("person_id", resolved_person_id)
+            else:
+                del_q = del_q.eq("id", visitor.get("id"))
+            delete_resp = del_q.execute()
             removed_record = delete_resp.data[0] if delete_resp.data else visitor
 
             count_q = (
@@ -715,9 +721,10 @@ async def service_checkin_remove_person(
             if is_recurring and session_date:
                 count_q = count_q.eq("session_date", session_date)
             count = (count_q.execute().count) or 0
+            removed_name = f"{visitor.get('name','')} {visitor.get('surname','')}".strip() or "Visitor"
 
             return {
-                "message": "Visitor removed from event",
+                "message": f"{removed_name} removed from event",
                 "type": "new_person",
                 "removed": removed_record,
                 "new_people_count": count,
