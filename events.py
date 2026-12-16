@@ -3081,7 +3081,8 @@ async def update_persistent_attendees(
             person_id = attendee_data.get("person_id") or attendee_data.get("id")
             print("Removing associate from", table_name, "person_id=", person_id, "event_id=", event_id)
             if person_id:
-                supabase.table(table_name).delete().eq("person_id", person_id).eq("event_id", event_id).execute()
+                updated = supabase.table(table_name).update({"is_persistent": False}).eq("person_id", person_id).eq("event_id", event_id).execute()
+                print("UPDATED", updated.data, updated.count)
 
         return {
             "success": True,
@@ -3593,6 +3594,7 @@ async def get_persistent_attendees(
     
         persistent_attendees = supabase.rpc(query_function, per_params).execute().data
         attendees = supabase.table(table).select("*").eq("session_id",session_id).eq("is_checked_in",True).execute().data
+      
         
 
 
@@ -3721,7 +3723,7 @@ async def get_last_attendance(
         raise HTTPException(status_code=500, detail=str(e))     
 
 @router.delete("/events/{event_id}/{event_name}/{event_type}")
-async def delete_event(event_id: str = Path(...), event_name: str = Path(...), event_type: str = Path(...)):
+async def delete_event(event_id: str = Path(...), event_name: str = Path(...), event_type: str = Path(...),current_user: dict = Depends(get_current_user)):
     try:
         print("PAYLOAD", event_id, event_name, event_type)
 
@@ -3741,69 +3743,19 @@ async def delete_event(event_id: str = Path(...), event_name: str = Path(...), e
         is_ticketed = bool((event_row or {}).get("is_ticketed"))
 
         table = "event_small_gatherings"
-        if is_ticketed or "ticket" in raw_type or "ticket" in raw_cat:
-            table = "event_ticketed_attendees"
-        elif "training" in raw_type or "training" in raw_cat:
-            table = "event_training_attendance"
-        elif "service" in raw_type or "global" in raw_type or "service" in raw_cat:
-            table = "event_service_attendees"
-        elif "cell" in raw_type or "small" in raw_cat:
-            table = "event_small_gatherings"
 
-        # Gather session IDs first so session-linked rows (FKs) are removed before deleting sessions.
-        session_ids = []
-        try:
-            session_rows = (
-                supabase.table("event_sessions")
-                .select("session_id")
-                .eq("event_id", event_id)
-                .execute()
-                .data or []
-            )
-            session_ids = [str(r.get("session_id")) for r in session_rows if r.get("session_id")]
-        except Exception as session_err:
-            print(f"Warning: failed loading session ids for event {event_id}: {session_err}")
-
-        # Best-effort cleanup across possible attendee/child tables (handles type mismatches/legacy rows).
-        cleanup_tables = {
-            table,
-            "event_small_gatherings",
-            "event_service_attendees",
-            "event_ticketed_attendees",
-            "event_training_attendance",
-            "event_session_attendees",
-            "event_new_people",
-            "event_consolidations",
-        }
-        for t in cleanup_tables:
-            try:
-                q = supabase.table(t).delete().eq("event_id", event_id)
-                q.execute()
-            except Exception as table_err:
-                print(f"Warning: failed deleting from {t} by event_id for event {event_id}: {table_err}")
-            if session_ids:
-                try:
-                    # Some tables are session-linked; delete by session_id too.
-                    if t in {"event_session_attendees", "event_new_people", "event_consolidations", "event_service_attendees", "event_ticketed_attendees", "event_training_attendance", "event_small_gatherings"}:
-                        supabase.table(t).delete().in_("session_id", session_ids).execute()
-                except Exception as table_err:
-                    print(f"Warning: failed deleting from {t} by session_id for event {event_id}: {table_err}")
-
-        # Final safeguard: ensure no session-linked rows block event_sessions deletion.
-        if session_ids:
-            for t in [
-                "event_ticketed_attendees",
-                "event_service_attendees",
-                "event_training_attendance",
-                "event_small_gatherings",
-                "event_session_attendees",
-                "event_new_people",
-                "event_consolidations",
-            ]:
-                try:
-                    supabase.table(t).delete().in_("session_id", session_ids).execute()
-                except Exception as table_err:
-                    print(f"Warning: failed final {t} session cleanup for event {event_id}: {table_err}")
+        event_type_category = _get_event_type_category(event_type, current_user.get("org_id"))
+        match event_type_category:
+            case "small_gatherings":
+                table = "event_small_gatherings"
+            case "service":
+                table = "event_service_attendees"
+            case 'ticketed':
+                table = "event_ticketed_attendees"
+            case 'training':
+                table = "event_training_attendance"
+            case _:
+                table = "event_small_gatherings"
 
         deleted_event_sessions = supabase.table("event_sessions").delete().eq("event_id", event_id).execute().data
         deleted_event = supabase.table("events").delete().eq("event_id", event_id).execute().data

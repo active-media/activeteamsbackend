@@ -127,8 +127,8 @@ def sb_get_service_target_report(
             str(row.get("leader_name") or "").strip()
             for row in eligible
             if str(row.get("leader_name") or "").strip()
-        })
-        print("n")
+        }) 
+
         if names:
             try:
                 result = supabase.rpc(
