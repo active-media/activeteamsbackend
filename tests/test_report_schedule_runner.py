@@ -10,6 +10,21 @@ from reporting_core.router import LEGACY_SCHEDULE_TYPES
 from reporting_core.schemas import ReportEnvelope
 from supabase_helpers import report_schedule_runner as runner
 
+OWNER_ID = "schedule-owner"
+
+
+@pytest.fixture(autouse=True)
+def scope_scheduled_reports(monkeypatch):
+    monkeypatch.setattr(
+        "reporting_core.scope.load_people_for_organization",
+        lambda _org_filter: [{"_id": OWNER_ID}],
+    )
+
+    async def get_envelope(*_args):
+        return report_envelope()
+
+    monkeypatch.setattr("reporting_core.router._report_envelope", get_envelope)
+
 
 def report_envelope():
     return ReportEnvelope.model_validate({
@@ -44,13 +59,52 @@ def test_report_pdf_renderer_returns_pdf_with_report_data():
     assert content.rstrip().endswith(b"%%EOF")
 
 
+def test_scheduled_report_fails_closed_with_invalid_owner():
+    with pytest.raises(ValueError, match="owner"):
+        runner._generate_report({
+            "Organization": "Example Org",
+            "scope_owner_person_id": "missing-owner",
+            "report_type": "cells_graph",
+            "format": "pdf",
+            "frequency": "weekly",
+        })
+
+
+def test_scheduled_report_without_owner_runs_for_whole_organization(monkeypatch):
+    envelope = report_envelope()
+    received = []
+
+    async def get_envelope(report_type, scope, period, campus):
+        received.append(scope)
+        return envelope
+
+    monkeypatch.setattr("reporting_core.router._report_envelope", get_envelope)
+    monkeypatch.setattr("reporting_core.pdf_export.build_report_pdf", lambda _envelope: b"%PDF-test")
+
+    result = runner._generate_report({
+        "Organization": "Example Org",
+        "report_type": "cells_graph",
+        "format": "pdf",
+        "frequency": "weekly",
+    })
+
+    assert result == b"%PDF-test"
+    assert len(received) == 1
+    assert received[0].org_filter == {"Organization": "Example Org"}
+    assert received[0].visible_leader_ids is None
+    assert received[0].scope_owner_person_id is None
+
+
 def test_scheduled_pdf_uses_report_envelope_and_works_inside_running_loop(monkeypatch):
     envelope = report_envelope()
     rendered = []
     received = []
 
     async def get_envelope(report_type, scope, period, campus):
-        received.append((report_type, scope.org_filter, period.token, campus))
+        received.append((
+            report_type, scope.org_filter, scope.visible_leader_ids,
+            scope.scope_owner_person_id, period.token, campus,
+        ))
         return envelope
 
     def render(value):
@@ -64,13 +118,17 @@ def test_scheduled_pdf_uses_report_envelope_and_works_inside_running_loop(monkey
         "format": "pdf",
         "frequency": "monthly",
         "Organization": "Example Org",
+        "scope_owner_person_id": OWNER_ID,
     }
 
     async def generate():
         return runner._generate_report(schedule)
 
     assert asyncio.run(generate()) == b"%PDF-test"
-    assert received == [("cells_graph", {"Organization": "Example Org"}, "previousMonth", None)]
+    assert received == [(
+        "cells_graph", {"Organization": "Example Org"}, {OWNER_ID},
+        OWNER_ID, "previousMonth", None,
+    )]
     assert rendered == [envelope]
 
 
@@ -94,6 +152,7 @@ def test_scheduled_pdf_supports_all_report_types(monkeypatch, report_type, canon
         "format": "pdf",
         "frequency": "daily",
         "Organization": "Example Org",
+        "scope_owner_person_id": OWNER_ID,
     })
 
     assert result == b"%PDF-test"
@@ -103,11 +162,11 @@ def test_scheduled_pdf_supports_all_report_types(monkeypatch, report_type, canon
 def test_scheduled_cells_xlsx_uses_exporter_date_parameter_names(monkeypatch):
     received = []
 
-    def build_cells_excel(**kwargs):
-        received.append(kwargs)
+    def build_cells_excel(*args):
+        received.append(args)
         return b"xlsx-bytes"
 
-    monkeypatch.setattr("supabase_helpers.excel_export.build_cells_excel", build_cells_excel)
+    monkeypatch.setattr("reporting_core.router.build_cells_excel", build_cells_excel)
     monkeypatch.setattr(
         "reporting_core.periods.resolve_period",
         lambda *_args: SimpleNamespace(
@@ -121,16 +180,17 @@ def test_scheduled_cells_xlsx_uses_exporter_date_parameter_names(monkeypatch):
         "format": "xlsx",
         "frequency": "monthly",
         "Organization": "Example Org",
+        "scope_owner_person_id": OWNER_ID,
     })
 
     assert result == b"xlsx-bytes"
-    assert received == [{
-        "org_filter": {"Organization": "Example Org"},
-        "start_date": "2025-02-01",
-        "end_date": "2025-02-28",
-        "visible_leader_ids": None,
-        "campus": None,
-    }]
+    assert received == [(
+        {"Organization": "Example Org"},
+        "2025-02-01",
+        "2025-02-28",
+        {OWNER_ID},
+        None,
+    )]
 
 
 def test_scheduled_school_cell_xlsx_uses_exporter_signature(monkeypatch):
@@ -140,10 +200,7 @@ def test_scheduled_school_cell_xlsx_uses_exporter_signature(monkeypatch):
         received.append((org_filter, start_date, end_date, visible_leader_ids))
         return b"xlsx-bytes"
 
-    monkeypatch.setattr(
-        "supabase_helpers.school_cell_report.build_school_cell_excel",
-        build_school_cell_excel,
-    )
+    monkeypatch.setattr("reporting_core.router.build_school_cell_excel", build_school_cell_excel)
     monkeypatch.setattr(
         "reporting_core.periods.resolve_period",
         lambda *_args: SimpleNamespace(
@@ -157,6 +214,7 @@ def test_scheduled_school_cell_xlsx_uses_exporter_signature(monkeypatch):
         "format": "xlsx",
         "frequency": "monthly",
         "Organization": "Example Org",
+        "scope_owner_person_id": OWNER_ID,
     })
 
     assert result == b"xlsx-bytes"
@@ -164,7 +222,7 @@ def test_scheduled_school_cell_xlsx_uses_exporter_signature(monkeypatch):
         {"Organization": "Example Org"},
         "2025-02-01",
         "2025-02-28",
-        None,
+        {OWNER_ID},
     )]
 
 
@@ -201,6 +259,7 @@ def test_scheduled_training_xlsx_uses_reporting_exporter(monkeypatch, report_typ
         "format": "xlsx",
         "frequency": "monthly",
         "Organization": "Example Org",
+        "scope_owner_person_id": OWNER_ID,
     })
 
     assert result == b"xlsx-bytes"
@@ -209,12 +268,12 @@ def test_scheduled_training_xlsx_uses_reporting_exporter(monkeypatch, report_typ
         {"Organization": "Example Org"},
         "2025-02-01",
         "2025-02-28",
-        None,
+        {OWNER_ID},
     )]
 
 
 @pytest.mark.parametrize("fmt", ["xlsx", "csv"])
-def test_scheduled_twelve_tasks_uses_resolved_period(monkeypatch, tmp_path, fmt):
+def test_scheduled_twelve_tasks_uses_resolved_period_and_owner_scope(monkeypatch, tmp_path, fmt):
     received = []
     resolved = SimpleNamespace(
         token="previous7",
@@ -225,28 +284,29 @@ def test_scheduled_twelve_tasks_uses_resolved_period(monkeypatch, tmp_path, fmt)
 
     def get_report(*args, **kwargs):
         received.append((args, kwargs))
-        return {"people": []}
+        return {"rows": []}
 
-    monkeypatch.setattr("Reports.twelve_tasks.sb_get_twelve_tasks_report", get_report)
+    monkeypatch.setattr("reporting_core.router.sb_get_twelve_tasks_report", get_report)
     if fmt == "xlsx":
         output_path = tmp_path / "report.xlsx"
-        monkeypatch.setattr(runner.tempfile, "mktemp", lambda **_kwargs: str(output_path))
 
         def export_report(_report, path):
-            output_path.write_bytes(b"xlsx-bytes")
+            from pathlib import Path
+            Path(path).write_bytes(b"xlsx-bytes")
 
-        monkeypatch.setattr("Reports.twelve_tasks.export_twelve_tasks_xlsx", export_report)
+        monkeypatch.setattr("reporting_core.router.export_twelve_tasks_xlsx", export_report)
 
     result = runner._generate_report({
         "report_type": "twelve_tasks_report",
         "format": fmt,
         "frequency": "daily",
         "Organization": "Example Org",
+        "scope_owner_person_id": OWNER_ID,
     })
 
-    assert received[0][0][0] == "previous7"
     if fmt == "xlsx":
         assert result == b"xlsx-bytes"
+        assert received[0][0][0] == "previous7"
         assert received[0] == (
             (
                 "previous7",
@@ -254,16 +314,14 @@ def test_scheduled_twelve_tasks_uses_resolved_period(monkeypatch, tmp_path, fmt)
                 None,
                 datetime(2025, 2, 1).date(),
                 datetime(2025, 2, 7).date(),
-                None,
+                {OWNER_ID},
+                False,
             ),
-            {"nullable_targets": False},
-        )
-    else:
-        assert result.startswith(b"Name,This Week,Target")
-        assert received[0] == (
-            ("previous7", {"Organization": "Example Org"}, None, None, None, None, True),
             {},
         )
+    else:
+        assert result.startswith(b"Cells")
+        assert received == []
 
 
 def test_run_due_schedules_skips_schedules_not_due_today(monkeypatch):

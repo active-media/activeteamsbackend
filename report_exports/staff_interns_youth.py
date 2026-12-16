@@ -66,3 +66,55 @@ def build_view(payload: dict) -> dict:
         "series": [{"key": "by_leader", "title": "Actual vs target by leader", "type": "bar",
                     "points": [{"x": x["leader"], "y": x["actual"]} for x in leaders]}],
     }
+
+
+SERVICE_LABELS = {"friday": "Friday Service", "sunday": "Sunday Service"}
+
+
+def build_staff_intern_view(payload: dict) -> dict:
+    """Envelope content for the Staff & Intern service targets.
+
+    Mirrors the Stats > Staff & Intern Statistics screen: the Staff/Intern
+    classification, the Friday/Sunday service targets and actuals, and the
+    same Target vs Actual breakdown.
+    """
+    rows = payload.get("rows") or []
+    people = payload.get("people") or []
+    totals = payload.get("totals") or {"staff": {"target": 0, "actual": 0}, "intern": {"target": 0, "actual": 0}}
+    services = payload.get("services") or {}
+
+    tables = [
+        {"key": "staff_intern_people", "title": "Staff & Intern", "columns": [
+            {"key": "name", "label": "Name"}, {"key": "type", "label": "Type"},
+            {"key": "leader", "label": "Leader"}, {"key": "email", "label": "Email"}],
+         "rows": people},
+        {"key": "staff_intern_targets", "title": "Service Targets", "columns": [
+            {"key": "name", "label": "Name"}, {"key": "type", "label": "Type"},
+            {"key": "leader", "label": "Leader"}, {"key": "service", "label": "Service"},
+            {"key": "week_identifier", "label": "Week"}, {"key": "target", "label": "Target", "format": "number"},
+            {"key": "actual", "label": "Actual", "format": "number"}, {"key": "status", "label": "Status"}],
+         "rows": [{"service": SERVICE_LABELS.get(r.get("service"), r.get("service") or ""), **r} for r in rows]},
+    ]
+
+    points = []
+    for service in ("friday", "sunday"):
+        label = SERVICE_LABELS[service]
+        service_totals = services.get(service) or {}
+        for group in ("staff", "intern"):
+            group_totals = service_totals.get(group) or {}
+            points.append({"x": label, "y": group_totals.get("actual", 0), "group": f"{group.title()} Actual"})
+        for group in ("staff", "intern"):
+            group_totals = service_totals.get(group) or {}
+            points.append({"x": label, "y": group_totals.get("target", 0), "group": f"{group.title()} Target"})
+
+    return {
+        "kpis": [
+            {"key": "staff_count", "label": "Staff", "value": payload.get("staff_count", 0), "format": "number"},
+            {"key": "intern_count", "label": "Interns", "value": payload.get("intern_count", 0), "format": "number"},
+            {"key": "staff_intern_target", "label": "Total target", "value": totals["staff"]["target"] + totals["intern"]["target"], "format": "number"},
+            {"key": "staff_intern_actual", "label": "Total actual", "value": totals["staff"]["actual"] + totals["intern"]["actual"], "format": "number"},
+        ],
+        "tables": tables,
+        "series": [{"key": "staff_intern_target_vs_actual", "title": "Target vs Actual — Staff vs Intern",
+                    "type": "line", "points": points}],
+    }

@@ -19,8 +19,7 @@ from bson import ObjectId
 from supabase_helpers import report_schedules as report_schedules_helpers
 from supabase_helpers.report_schedule_runner import run_due_schedules
 from supabase_helpers.supabase_client import supabase
-from supabase_helpers.supabase_connection import supabase as supabase_anon, supabase_admin
-from supabase_helpers.supabase_connection import supabase as supabase_anon, supabase_admin
+from supabase_helpers.supabase_connection import supabase_auth as supabase_anon, supabase_admin
 from auth.email_utils import send_reset_email
 from typing import List, Optional, Dict
 from collections import Counter
@@ -97,6 +96,12 @@ from Reports.twelve_tasks import (
 from Reports.reports_routes import router as reports_router
 from reporting_core.router import router as reporting_router
 from reporting_core.router import CATALOG_BY_TYPE, LEGACY_SCHEDULE_TYPES
+from reporting_core.scope import (
+    ReportScope,
+    filter_rows_to_visible_people,
+    get_report_scope,
+    load_people_for_organization,
+)
 from reporting_core.schemas import ReportScheduleCreate, ReportScheduleRecord, ReportScheduleUpdate
 from supabase_helpers.service_targets import (
     sb_upsert_service_target,
@@ -157,19 +162,6 @@ def _build_stats_org_filter(current_user: dict) -> Optional[dict]:
         return None
     return {"Organization": org, "org_id": current_user.get("org_id")}
 
-
-def _build_stats_user_scope(current_user: dict) -> dict:
-    name = str(current_user.get("name") or "").strip()
-    surname = str(current_user.get("surname") or "").strip()
-    return {
-        "role": current_user.get("role"),
-        "email": current_user.get("email"),
-        "name": f"{name} {surname}".strip(),
-        "is_super": bool(
-            current_user.get("is_supreme_admin")
-            or str(current_user.get("role", "")).lower() == "super_admin"
-        ),
-    }
 
 def get_org_from_user(current_user: dict):
     if current_user.get("role") == "super_admin":
@@ -1471,7 +1463,7 @@ async def signup(user: UserCreate):
         org_name = (user.organization or "").strip()
         if not org_name:
             raise HTTPException(status_code=400, detail="Organization is required for signup")
-        existing = supabase.table("Users").select("_id").eq("email", email).limit(1).execute()
+        existing = supabase.table("Users").select("_id").ilike("email", email).limit(1).execute()
         if len(existing.data):
             raise HTTPException(status_code=400, detail="Email already registered")
 
@@ -1486,6 +1478,145 @@ async def signup(user: UserCreate):
 
         if not org_id:
             raise HTTPException(status_code=400, detail=f"Organization not found: {org_name}")
+
+        # ── Leader chain derived from the inviter (InvitedBy) ───────────────
+        def _clean_person_ref(value) -> str:
+            """Normalise a People id that may be wrapped as {'$oid': '...'}."""
+            if value is None:
+                return ""
+            ref = str(value).strip()
+            if not ref or ref.lower() in ("none", "null"):
+                return ""
+            oid_match = re.search(r'\$oid"?\s*:\s*"([0-9a-fA-F]{24})"', ref)
+            if oid_match:
+                return oid_match.group(1)
+            return ref
+
+        def _find_inviter():
+            invited_by_text = _clean_person_ref(user.invited_by)
+            invited_by_id = _clean_person_ref(user.invited_by_id)
+
+            # 1. explicit invited_by_id (People._id or person_id)
+            if invited_by_id:
+                for col in ("_id", "person_id"):
+                    res = (
+                        supabase.table("People")
+                        .select("*")
+                        .eq(col, invited_by_id)
+                        .limit(1)
+                        .execute()
+                    )
+                    if res.data:
+                        return res.data[0]
+
+            if not invited_by_text:
+                return None
+
+            # 2. invited_by holds a People id
+            for col in ("_id", "person_id"):
+                res = (
+                    supabase.table("People")
+                    .select("*")
+                    .eq(col, invited_by_text)
+                    .limit(1)
+                    .execute()
+                )
+                if res.data:
+                    return res.data[0]
+
+            # 3. invited_by is an email address
+            res = (
+                supabase.table("People")
+                .select("*")
+                .ilike("Email", invited_by_text)
+                .limit(1)
+                .execute()
+            )
+            if res.data:
+                return res.data[0]
+
+            # 4. invited_by is a full name ("Name Surname") or first name
+            tokens = invited_by_text.split()
+            first_name = tokens[0] if tokens else ""
+            last_name = " ".join(tokens[1:]) if len(tokens) > 1 else ""
+            if first_name:
+                query = supabase.table("People").select("*").ilike("Name", first_name)
+                if last_name:
+                    query = query.ilike("Surname", last_name)
+                if org_id:
+                    query = query.eq("org_id", org_id)
+                res = query.limit(1).execute()
+                if res.data:
+                    return res.data[0]
+            return None
+
+        inviter = None
+        try:
+            inviter = _find_inviter()
+        except Exception as e:
+            logger.warning(f"Inviter lookup failed for {email}: {e}")
+
+        # The new person's chain is root-first: inviter's ancestors + inviter.
+        inviter_path = []
+        if inviter:
+            for idx in range(4):
+                ref = _clean_person_ref(inviter.get(f"LeaderPath[{idx}]"))
+                if ref:
+                    inviter_path.append(ref)
+
+        leader_path = []
+        if inviter:
+            inviter_ref = _clean_person_ref(inviter.get("_id")) or _clean_person_ref(
+                inviter.get("person_id")
+            )
+            candidate_path = inviter_path + ([inviter_ref] if inviter_ref else [])
+            for ref in candidate_path:
+                if ref and ref not in leader_path:
+                    leader_path.append(ref)
+
+        # Leader @N are the display names for each entry of the chain.
+        leader_names = ["", "", "", ""]
+        if inviter:
+            inviter_full_name = (
+                f"{inviter.get('Name', '')} {inviter.get('Surname', '')}".strip()
+            )
+            for idx, field in enumerate(
+                ("Leader @1", "Leader @12", "Leader @144", "Leader @1728")
+            ):
+                if idx < len(inviter_path):
+                    leader_names[idx] = (inviter.get(field) or "").strip()
+            direct_leader_idx = len(inviter_path)
+            if direct_leader_idx < len(leader_names):
+                leader_names[direct_leader_idx] = inviter_full_name
+
+        # Prefer freshly resolved names from the People table when available.
+        if leader_path:
+            try:
+                leader_rows = (
+                    supabase.table("People")
+                    .select("_id, Name, Surname")
+                    .in_("_id", leader_path)
+                    .execute()
+                    .data
+                    or []
+                )
+                names_by_id = {
+                    _clean_person_ref(row.get("_id")): (
+                        f"{row.get('Name', '')} {row.get('Surname', '')}".strip()
+                    )
+                    for row in leader_rows
+                }
+                for idx, ref in enumerate(leader_path[: len(leader_names)]):
+                    resolved_name = names_by_id.get(ref)
+                    if resolved_name:
+                        leader_names[idx] = resolved_name
+            except Exception as e:
+                logger.warning(f"Leader name lookup failed for {email}: {e}")
+
+        leader_at_1, leader_at_12, leader_at_144, leader_at_1728 = leader_names
+        leader_path_0 = leader_path[0] if len(leader_path) > 0 else ""
+        leader_path_1 = leader_path[1] if len(leader_path) > 1 else ""
+        leader_path_2 = leader_path[2] if len(leader_path) > 2 else ""
 
         # Resolve the person_id: match an existing People row by email, then by
         # name+surname; otherwise create a new People row for this user.
@@ -1536,6 +1667,13 @@ async def signup(user: UserCreate):
                     "Stage": "Win",
                     "Organization": org_name,
                     "org_id": org_id,
+                    "Leader @1": leader_at_1,
+                    "Leader @12": leader_at_12,
+                    "Leader @144": leader_at_144,
+                    "Leader @1728": leader_at_1728,
+                    "LeaderPath[0]": leader_path_0,
+                    "LeaderPath[1]": leader_path_1,
+                    "LeaderPath[2]": leader_path_2,
                     "Date Created": now,
                     "UpdatedAt": now,
                 }
@@ -1571,6 +1709,11 @@ async def signup(user: UserCreate):
 
         supabase_uuid = auth_result.user.id
 
+        signup_roles = {"admin", "leader", "leaderAt12", "user", "registrant"}
+        signup_role = (user.role or "user").strip()
+        if signup_role not in signup_roles:
+            signup_role = "user"
+
         user_doc = {
             "_id": str(ObjectId()),
             "name": user.name,
@@ -1581,11 +1724,17 @@ async def signup(user: UserCreate):
             "invited_by": user.invited_by_id or user.invited_by or None,
             "phone_number": user.phone_number or None,
             "gender": user.gender or None,
-            "role": user.role or "member",
+            "role": signup_role,
             "stage": "Win",
             "Organization": org_name or None,
             "org_id": org_id,
             "person_id": person_id,
+            "leader12": leader_at_12,
+            "leader144": leader_at_144,
+            "leader1728": leader_at_1728,
+            "LeaderPath[0]": leader_path_0,
+            "LeaderPath[1]": leader_path_1,
+            "LeaderPath[2]": leader_path_2,
             "created_at": datetime.utcnow().isoformat(),
             "updated_at": datetime.utcnow().isoformat(),
         }
@@ -3697,6 +3846,7 @@ app.include_router(people_router)
 app.include_router(profile_router)
 app.include_router(push_notifications_router)
 app.include_router(report_schedule_router)
+
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
@@ -8522,8 +8672,14 @@ async def create_report_schedule(payload: ReportScheduleCreate, current_user: di
     organization = current_user.get("Organization") or current_user.get("organization")
     if not organization:
         raise HTTPException(status_code=403, detail="Organization not associated with user")
+    owner_id = (payload.scope_owner_person_id or "").strip()
+    if owner_id:
+        people = await asyncio.to_thread(load_people_for_organization, {"Organization": organization})
+        if not any(str(person.get("_id") or "").strip() == owner_id for person in people):
+            raise HTTPException(status_code=422, detail="Schedule owner must belong to the selected organization")
     created_by = current_user.get("_id") or current_user.get("id")
     schedule_payload = payload.model_dump(exclude_unset=True)
+    schedule_payload["scope_owner_person_id"] = owner_id or None
     schedule_payload["report_type"] = _legacy_schedule_type(schedule_payload["report_type"])
     try:
         schedule = await asyncio.to_thread(
@@ -8540,6 +8696,12 @@ async def update_report_schedule(schedule_id: str, payload: ReportScheduleUpdate
     if not organization:
         raise HTTPException(status_code=403, detail="Organization not associated with user")
     schedule_payload = payload.model_dump(exclude_unset=True)
+    if schedule_payload.get("scope_owner_person_id") is not None:
+        owner_id = schedule_payload["scope_owner_person_id"].strip()
+        people = await asyncio.to_thread(load_people_for_organization, {"Organization": organization})
+        if not any(str(person.get("_id") or "").strip() == owner_id for person in people):
+            raise HTTPException(status_code=422, detail="Schedule owner must belong to the selected organization")
+        schedule_payload["scope_owner_person_id"] = owner_id
     if schedule_payload.get("report_type"):
         schedule_payload["report_type"] = _legacy_schedule_type(schedule_payload["report_type"])
     try:
@@ -9106,7 +9268,7 @@ async def update_staff_intern(
     update_data: dict = Body(...),
     current_user: dict = Depends(get_current_user)
 ):
-    """Update a person's Staff/Intern classification and service figures."""
+    """Update a person's Staff/Intern classification and service figures (Supabase)."""
     try:
         role_text = (current_user.get("role") or "").lower().strip()
         email_text = (current_user.get("email") or "").lower().strip()
@@ -9114,20 +9276,15 @@ async def update_staff_intern(
             current_user.get("is_supreme_admin", False) or
             email_text == SUPREME_ADMIN_EMAIL.lower()
         )
+        role_token = role_text.replace(" ", "").replace("@", "").replace("_", "").replace("-", "")
         allowed = (
             is_supreme or
-            role_text == "admin" or
-            "admin" in role_text or
-            role_text == "leaderat12" or
-            "leaderat12" in role_text or
-            "leader at 12" in role_text or
-            "leader@12" in role_text
+            role_token == "admin" or
+            role_token.endswith("admin") or
+            role_token in {"leaderat12", "leader12", "leaderat1", "leader1", "leader"}
         )
         if not allowed:
             raise HTTPException(status_code=403, detail="Not authorized to update staff/intern data")
-
-        if not ObjectId.is_valid(person_id):
-            raise HTTPException(status_code=400, detail="Invalid person ID")
 
         set_fields: dict = {}
         if "staffStatus" in update_data:
@@ -9149,16 +9306,18 @@ async def update_staff_intern(
 
         set_fields["UpdatedAt"] = datetime.utcnow().isoformat()
 
-        result = await people_collection.update_one(
-            {"_id": ObjectId(person_id)},
-            {"$set": set_fields}
+        res = (
+            supabase_admin.table("People")
+            .update(set_fields)
+            .eq("_id", str(person_id).strip())
+            .execute()
         )
-        if result.matched_count == 0:
+        if not (res.data or []):
             raise HTTPException(status_code=404, detail="Person not found")
 
         if people_cache.get("data"):
             for i, person in enumerate(people_cache["data"]):
-                if str(person.get("_id")) == person_id:
+                if str(person.get("_id")) == str(person_id):
                     for field, new_value in set_fields.items():
                         people_cache["data"][i][field] = new_value
                     break
@@ -11150,6 +11309,7 @@ async def get_all_users(
             query,
             {
                 "_id": 1,
+                "person_id": 1,
                 "name": 1,
                 "surname": 1,
                 "email": 1,
@@ -11170,11 +11330,22 @@ async def get_all_users(
         ).skip(skip).limit(limit).sort("created_at", -1)
         
         users_raw = await cursor.to_list(length=limit)
+        people = await asyncio.to_thread(
+            load_people_for_organization,
+            {"Organization": org_filter} if org_filter else None,
+        )
+        person_record_ids = {
+            str(person.get("person_id")): str(person.get("_id"))
+            for person in people
+            if person.get("person_id") and person.get("_id")
+        }
         
         users = []
         for user in users_raw:
             users.append({
                 "id": str(user["_id"]),
+                "person_id": str(user["person_id"]) if user.get("person_id") else None,
+                "person_record_id": person_record_ids.get(str(user.get("person_id") or "")),
                 "name": user.get("name", ""),
                 "surname": user.get("surname", ""),
                 "email": user.get("email", ""),
@@ -12955,19 +13126,16 @@ EXCLUDED_TASK_TYPES_FROM_COMPLETED = ["no answer", "Awaiting Call"]
 async def get_stats_cells(
     start_date: date = Query(...),
     end_date: date = Query(...),
-    current_user: dict = Depends(get_current_user),
+    scope: ReportScope = Depends(get_report_scope),
 ):
-    org_filter = _build_stats_org_filter(current_user)
-    is_super = current_user.get("is_supreme_admin") or str(current_user.get("role", "")).lower() == "super_admin"
-    if org_filter is None and not is_super:
-        raise HTTPException(status_code=403, detail="Organization not associated with user")
     try:
         return await asyncio.to_thread(
             sb_get_stats_cells,
             start_date.isoformat(),
             end_date.isoformat(),
-            org_filter,
-            _build_stats_user_scope(current_user),
+            scope.org_filter,
+            None,
+            scope.visible_leader_ids,
         )
     except Exception as e:
         traceback.print_exc()
@@ -12978,19 +13146,16 @@ async def get_stats_cells(
 async def get_stats_calendar_events(
     start_date: date = Query(...),
     end_date: date = Query(...),
-    current_user: dict = Depends(get_current_user),
+    scope: ReportScope = Depends(get_report_scope),
 ):
-    org_filter = _build_stats_org_filter(current_user)
-    is_super = current_user.get("is_supreme_admin") or str(current_user.get("role", "")).lower() == "super_admin"
-    if org_filter is None and not is_super:
-        raise HTTPException(status_code=403, detail="Organization not associated with user")
     try:
         return await asyncio.to_thread(
             sb_get_stats_calendar_events,
             start_date.isoformat(),
             end_date.isoformat(),
-            org_filter,
-            _build_stats_user_scope(current_user),
+            scope.org_filter,
+            None,
+            scope.visible_leader_ids,
         )
     except Exception as e:
         traceback.print_exc()
@@ -13006,27 +13171,23 @@ async def get_dashboard_comprehensive(
     limit: int = Query(100, ge=1, le=1000),
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
-    current_user: dict = Depends(get_current_user),
+    scope: ReportScope = Depends(get_report_scope),
 ):
-    org_name = current_user.get("Organization")
-    if not org_name and current_user.get("role") != "super_admin":
-        raise HTTPException(status_code=403, detail="Organization not associated with user")
-
     if period == "custom" and (not start_date or not end_date):
         raise HTTPException(
             status_code=422,
             detail="start_date and end_date are required for a custom range",
         )
 
-    org_filter = _build_stats_org_filter(current_user)
     try:
         return await asyncio.to_thread(
             sb_get_dashboard_comprehensive,
             period,
             limit,
-            org_filter,
+            scope.org_filter,
             start_date,
             end_date,
+            scope.visible_leader_ids,
         )
     except Exception as e:
         traceback.print_exc()
@@ -13040,11 +13201,15 @@ async def get_dashboard_comprehensive(
 @app.get("/stats/twelve-tasks")
 async def get_twelve_tasks_report(
     period: str = Query("thisWeek", pattern="^(today|thisWeek|thisMonth|previousWeek|previousMonth)$"),
-    current_user: dict = Depends(get_current_user),
+    scope: ReportScope = Depends(get_report_scope),
 ):
-    org_filter = _build_stats_org_filter(current_user)
     try:
-        return await asyncio.to_thread(sb_get_twelve_tasks_report, period, org_filter)
+        return await asyncio.to_thread(
+            sb_get_twelve_tasks_report,
+            period,
+            scope.org_filter,
+            visible_leader_ids=scope.visible_leader_ids,
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error fetching Twelve Tasks report: {str(e)}")
 
@@ -13054,11 +13219,16 @@ async def get_twelve_tasks_report(
 async def get_school_cell_report(
     start_date: str = Query(...),
     end_date: str = Query(...),
-    current_user: dict = Depends(get_current_user),
+    scope: ReportScope = Depends(get_report_scope),
 ):
-    org_filter = _build_stats_org_filter(current_user)
     try:
-        return await asyncio.to_thread(sb_get_school_cell_report, org_filter, start_date, end_date)
+        return await asyncio.to_thread(
+            sb_get_school_cell_report,
+            scope.org_filter,
+            start_date,
+            end_date,
+            scope.visible_leader_ids,
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error fetching School Cell report: {str(e)}")
 
@@ -13067,11 +13237,16 @@ async def get_school_cell_report(
 async def export_school_cell_excel(
     start_date: str = Query(...),
     end_date: str = Query(...),
-    current_user: dict = Depends(get_current_user),
+    scope: ReportScope = Depends(get_report_scope),
 ):
-    org_filter = _build_stats_org_filter(current_user)
     try:
-        excel_bytes = await asyncio.to_thread(build_school_cell_excel, org_filter, start_date, end_date)
+        excel_bytes = await asyncio.to_thread(
+            build_school_cell_excel,
+            scope.org_filter,
+            start_date,
+            end_date,
+            scope.visible_leader_ids,
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"School Cell Excel generation failed: {str(e)}")
 
@@ -13112,11 +13287,17 @@ async def create_or_update_service_target(
 @app.get("/service-targets")
 async def list_service_targets(
     week: Optional[str] = Query(None),
-    current_user: dict = Depends(get_current_user),
+    scope: ReportScope = Depends(get_report_scope),
 ):
-    org_filter = _build_stats_org_filter(current_user)
     try:
-        return {"targets": await asyncio.to_thread(sb_list_service_targets, week, org_filter)}
+        return {
+            "targets": await asyncio.to_thread(
+                sb_list_service_targets,
+                week,
+                scope.org_filter,
+                scope.visible_leader_ids,
+            )
+        }
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error fetching service targets: {str(e)}")
 
@@ -13142,11 +13323,15 @@ async def delete_service_target(
 @app.get("/stats/service-target-report")
 async def get_service_target_report(
     week: Optional[str] = Query(None),
-    current_user: dict = Depends(get_current_user),
+    scope: ReportScope = Depends(get_report_scope),
 ):
-    org_filter = _build_stats_org_filter(current_user)
     try:
-        return await asyncio.to_thread(sb_get_service_target_report, week, org_filter)
+        return await asyncio.to_thread(
+            sb_get_service_target_report,
+            week,
+            scope.org_filter,
+            scope.visible_leader_ids,
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error fetching service target report: {str(e)}")
 
@@ -13159,15 +13344,15 @@ async def get_dashboard_quick_stats(
         "today",
         pattern="^(today|thisWeek|thisMonth|previous7|previousWeek|previousMonth)$",
     ),
-    current_user: dict = Depends(get_current_user),
+    scope: ReportScope = Depends(get_report_scope),
 ):
-    org_name = current_user.get("Organization")
-    if not org_name and current_user.get("role") != "super_admin":
-        raise HTTPException(status_code=403, detail="Organization not associated with user")
- 
-    org_filter = _build_stats_org_filter(current_user)
     try:
-        return await asyncio.to_thread(sb_get_dashboard_quick, period, org_filter)
+        return await asyncio.to_thread(
+            sb_get_dashboard_quick,
+            period,
+            scope.org_filter,
+            scope.visible_leader_ids,
+        )
     except Exception as e:
         traceback.print_exc()
         raise HTTPException(status_code=500, detail=f"Error fetching quick stats: {str(e)}")
@@ -13178,7 +13363,7 @@ async def get_dashboard_quick_stats(
 async def export_cells_excel(
     start_date: str = Query(..., description="Start date YYYY-MM-DD"),
     end_date:   str = Query(..., description="End date   YYYY-MM-DD"),
-    current_user: dict = Depends(get_current_user),
+    scope: ReportScope = Depends(get_report_scope),
 ):
     """
     Stream a Cells Attendance .xlsx workbook for the given date range.
@@ -13190,11 +13375,13 @@ async def export_cells_excel(
     from supabase_helpers.excel_export import build_cells_excel
     from fastapi.responses import StreamingResponse
  
-    org_filter = _build_stats_org_filter(current_user)
- 
     try:
         excel_bytes = await asyncio.to_thread(
-            build_cells_excel, org_filter, start_date, end_date
+            build_cells_excel,
+            scope.org_filter,
+            start_date,
+            end_date,
+            scope.visible_leader_ids,
         )
     except Exception as exc:
         # Log the full traceback so it appears in the server console
@@ -14089,6 +14276,21 @@ def _build_target_org_filter(current_user: dict) -> None:
         return None
     return {'Organization': org}
 
+
+def _target_error_to_http(error: Exception, *, action: str) -> HTTPException:
+    """Map a Supabase/PostgREST failure to an HTTPException with a valid status."""
+    raw_status = getattr(error, 'status_code', None)
+    try:
+        status = int(raw_status)
+    except (TypeError, ValueError):
+        status = 500
+    if status < 400 or status > 599:
+        status = 500
+    detail = getattr(error, 'message', None) or str(error)
+    logger.error('%s failed (status=%s): %s', action, status, detail)
+    return HTTPException(status_code=status, detail=detail)
+
+
 @app.post('/targets/service', response_model=dict)
 async def set_service_target(
     payload: dict = Body(...),
@@ -14131,9 +14333,7 @@ async def set_service_target(
         raise
     except Exception as e:
         logger.exception('Error setting service target')
-        status = getattr(e, 'status_code', None) or getattr(e, 'code', None) or 500
-        detail = getattr(e, 'message', None) or str(e)
-        raise HTTPException(status_code=int(status), detail=detail)
+        raise _target_error_to_http(e, action='Service target save') from e
 
 @app.post('/targets/twelve-tasks', response_model=dict)
 async def set_twelve_tasks_target(
@@ -14211,9 +14411,7 @@ async def set_twelve_tasks_target(
         raise
     except Exception as e:
         logger.exception('Error setting Twelve Tasks target')
-        status = getattr(e, 'status_code', None) or getattr(e, 'code', None) or 500
-        detail = getattr(e, 'message', None) or str(e)
-        raise HTTPException(status_code=int(status), detail=detail)
+        raise _target_error_to_http(e, action='Twelve Tasks target save') from e
 
 @app.get('/targets/service', response_model=dict)
 async def get_service_targets(
@@ -14221,26 +14419,25 @@ async def get_service_targets(
     org: Optional[str] = Query(None),
     person_id: Optional[str] = Query(None),
     target_type: Optional[str] = Query(None),
-    current_user: dict = Depends(get_current_user),
+    scope: ReportScope = Depends(get_report_scope),
 ):
-    """
-    List service targets, optionally filtered by week, person, or type.
-    """
-    org_filter = None
-    if org:
-        org_filter = {'Organization': org}
-    elif current_user:
-        org_filter = _build_target_org_filter(current_user)
-    result = sb_list_service_targets(
+    """List service targets, optionally filtered by week, person, or type."""
+    own_org = (scope.org_filter or {}).get("Organization")
+    if scope.is_super:
+        org_filter = {"Organization": org} if org else None
+        if org and org.casefold() != str(own_org or "").casefold():
+            raise HTTPException(status_code=403, detail="Cannot access targets for another organization")
+    else:
+        org_filter = scope.org_filter
+        if org and org.casefold() != str(own_org or "").casefold():
+            raise HTTPException(status_code=403, detail="Cannot access targets for another organization")
+    result = await asyncio.to_thread(
+        sb_list_service_targets,
         week=week,
         org_filter=org_filter,
-        person_id=person_id,
-        target_type=target_type,
+        visible_leader_ids=scope.visible_leader_ids,
     )
-    return {
-        'status': 'success',
-        'targets': result,
-    }
+    return {"status": "success", "targets": result}
 
 @app.get('/targets/available-weeks', response_model=dict)
 async def get_available_weeks(
@@ -14270,25 +14467,17 @@ async def get_twelve_tasks_targets(
     week: Optional[str] = Query(None),
     person_id: Optional[str] = Query(None),
     org: Optional[str] = Query(None),
-    current_user: dict = Depends(get_current_user),
+    scope: ReportScope = Depends(get_report_scope),
 ):
-    """
-    List Twelve Tasks targets, optionally filtered by week or person.
-    """
-    org_filter = _build_target_org_filter(current_user)
-    if org_filter is None:
-        is_super = (
-            current_user.get('is_supreme_admin')
-            or current_user.get('role') in {'super_admin', 'supreme_admin'}
-        )
-        if is_super and org:
-            org_filter = {'Organization': org}
-        elif not is_super:
-            organization = current_user.get('Organization') or current_user.get('organization')
-            if organization:
-                org_filter = {'Organization': organization}
-            else:
-                raise HTTPException(status_code=403, detail='Organization not associated with user')
+    """List Twelve Tasks targets, optionally filtered by week or person."""
+    own_org = (scope.org_filter or {}).get("Organization")
+    if scope.is_super:
+        org_filter = {"Organization": org} if org else None
+    else:
+        if org and org.casefold() != str(own_org or "").casefold():
+            raise HTTPException(status_code=403, detail="Cannot access targets for another organization")
+        org_filter = scope.org_filter
+
     query = supabase.table('twelve_tasks_targets').select('*')
     if org_filter:
         query = query.eq('organization', org_filter.get('Organization'))
@@ -14296,8 +14485,8 @@ async def get_twelve_tasks_targets(
         query = query.eq('week_identifier', week)
     if person_id:
         query = query.eq('person_id', person_id)
-    result = query.execute()
-    targets = result.data or []
+
+    targets = query.execute().data or []
     actuals = {}
     if week and targets:
         target_person_ids = [str(row.get('person_id')) for row in targets if row.get('person_id')]
@@ -14306,6 +14495,7 @@ async def get_twelve_tasks_targets(
             org_filter=org_filter,
             person_ids=target_person_ids,
         )
+
     transformed = []
     for row in targets:
         transformed.append({
@@ -14318,10 +14508,7 @@ async def get_twelve_tasks_targets(
             'updated_by': row.get('updated_by'),
             'updated_at': row.get('updated_at'),
         })
-    return {
-        'status': 'success',
-        'targets': transformed
-    }
+    return {'status': 'success', 'targets': transformed}
 
 @app.post('/targets/default-twelve-tasks', response_model=dict)
 async def set_default_twelve_tasks_target(

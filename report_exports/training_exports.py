@@ -13,6 +13,7 @@ from .common import clean
 from .registry import build_report
 from .common import reg_kind
 from .life_class import SESSIONS as LC_LABELS
+from reporting_core.scope import filter_rows_to_visible_people
 
 TRAINING_REPORT_TYPES = {"life_class", "school_of_leaders", "plan_40"}
 
@@ -60,13 +61,6 @@ def _person_key(mongo_id, name):
     return str(mongo_id) if mongo_id else clean(name).lower()
 
 
-def _visible_names(visible_leader_ids):
-    if visible_leader_ids is None:
-        return None
-    rows = _select("People", "Name,Surname", in_={"_id": list(visible_leader_ids)}) if visible_leader_ids else []
-    return {clean(f"{r.get('Name','')} {r.get('Surname','')}").lower() for r in rows}
-
-
 def load_training(report_type, org_filter, start, end, visible_leader_ids=None):
     """-> list of events, each {"event": row, "people": [ {name, gender, leader12, leader144, registration_type, present:[bool]*N} ]}"""
     org = (org_filter or {}).get("Organization")
@@ -103,9 +97,40 @@ def load_training(report_type, org_filter, start, end, visible_leader_ids=None):
                 roster.append({"event_id": by_session_event[sid], "mongo_person_id": None, "full_name": k.title(),
                                "leader12": "", "leader144": "", "registration_type": ""})
                 known.add((by_session_event[sid], k))
-    gender_ids = [r["mongo_person_id"] for r in roster if r.get("mongo_person_id")]
-    gender = {p["_id"]: clean(p.get("Gender")).lower() for p in _select("People", "_id,Gender", in_={"_id": gender_ids})} if gender_ids else {}
-    vis = _visible_names(visible_leader_ids)
+    from reporting_core.scope import load_people_for_organization
+
+    all_people = load_people_for_organization({"Organization": org} if org else None)
+    visible_people = [
+        p for p in all_people
+        if str(p.get("_id") or "").strip() in (visible_leader_ids or set())
+    ] if visible_leader_ids is not None else all_people
+    gender = {
+        str(p["_id"]): clean(p.get("Gender") or p.get("gender")).lower()
+        for p in visible_people
+        if p.get("_id")
+    }
+    if visible_leader_ids is not None:
+        roster = filter_rows_to_visible_people(
+            roster,
+            {str(person_id) for person_id in visible_leader_ids},
+            all_people,
+            person_id_keys=("mongo_person_id",),
+            identity_keys=("full_name",),
+        )
+
+        identity_ids = {}
+        for person in all_people:
+            person_id = str(person.get("_id") or "").strip()
+            name = clean(f"{person.get('Name', '')} {person.get('Surname', '')}").casefold()
+            if person_id and name:
+                identity_ids.setdefault(name, set()).add(person_id)
+
+        def visible_leader_name(value):
+            name = clean(value).casefold()
+            ids = identity_ids.get(name, set())
+            return bool(name and len(ids) == 1 and next(iter(ids)) in visible_leader_ids)
+    else:
+        visible_leader_name = lambda value: True
 
     out = []
     for ev in events:
@@ -117,13 +142,13 @@ def load_training(report_type, org_filter, start, end, visible_leader_ids=None):
             if r["event_id"] != ev["event_id"]:
                 continue
             key = _person_key(r.get("mongo_person_id"), r.get("full_name"))
-            if vis is not None and not ({clean(r.get("leader12")).lower(), clean(r.get("leader144")).lower(),
-                                         clean(r.get("full_name")).lower()} & vis):
-                continue
             flags = [key in present[s["session_id"]] for s in evs] + [False] * (n - len(evs))
             people.append({"name": clean(r.get("full_name")), "gender": gender.get(r.get("mongo_person_id"), ""),
-                           "leader12": clean(r.get("leader12")), "leader144": clean(r.get("leader144")),
+                           "leader12": clean(r.get("leader12")) if visible_leader_name(r.get("leader12")) else "",
+                           "leader144": clean(r.get("leader144")) if visible_leader_name(r.get("leader144")) else "",
                            "registration_type": clean(r.get("registration_type")), "present": flags})
+        if visible_leader_ids is not None and not people:
+            continue
         people.sort(key=lambda p: (p["leader12"].lower(), p["name"].lower()))
         out.append({"event": ev, "people": people})
     return out

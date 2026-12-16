@@ -890,6 +890,14 @@ async def update_task(
         if "assigned_to_user_id" in updated_task:
             payload["assigned_to_user_id"] = updated_task["assigned_to_user_id"]
 
+        # Support reassignment from Daily Tasks UI (name/leader fields may be sent).
+        if "leader_name" in updated_task:
+            payload["leader_name"] = updated_task["leader_name"]
+        if "leader_assigned" in updated_task:
+            payload["leader_assigned"] = updated_task["leader_assigned"]
+        if "assignedTo" in updated_task and isinstance(updated_task.get("assignedTo"), str):
+            payload["assignedTo"] = updated_task["assignedTo"]
+
         # Allow updating flattened contacted_person fields
         if "contacted_person" in updated_task:
             cp = updated_task["contacted_person"] or {}
