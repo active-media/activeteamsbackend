@@ -6,9 +6,11 @@ import io
 import logging
 import os
 import tempfile
+import time
 from dataclasses import replace
 from datetime import date
 from typing import Any
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
@@ -18,11 +20,15 @@ from report_exports.training_exports import (
     TRAINING_REPORT_TYPES, build_training_view, build_training_xlsx, load_training,
 )
 from report_exports import build_report as build_export_report
-from report_exports.staff_data import fetch_staff_report
+from report_exports.staff_data import fetch_staff_report, fetch_staff_intern_service_targets
 from report_exports.staff_interns_youth import build_view as staff_view
+from report_exports.staff_interns_youth import build_staff_intern_view
 from supabase_helpers.excel_export import build_cells_excel
 from supabase_helpers.school_cell_report import sb_get_school_cell_report, build_school_cell_excel
-from supabase_helpers.service_targets import sb_get_service_target_report
+from supabase_helpers.service_targets import (
+    sb_get_global_service_session,
+    sb_get_service_target_report,
+)
 from supabase_helpers.supabase_connection import supabase_admin
 from supabase_helpers.supabase_stats import sb_get_reporting_dashboard
 
@@ -46,10 +52,41 @@ from .schemas import (
     ReportRunRecord,
 )
 from .scope import ReportScope, downline_ids, ensure_visible, get_report_scope, load_scope_people
+from auth.utils import get_current_user
 
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/reporting", tags=["Reporting API"])
+
+_REPORT_CACHE_TTL_SECONDS = 45
+_report_cache: dict[str, tuple[float, Any]] = {}
+
+
+def _report_cache_key(
+    scope: ReportScope,
+    report_type: str,
+    period: ResolvedPeriod,
+    campus: str | None,
+    variant: str = "",
+) -> str:
+    visible = ""
+    if scope.visible_leader_ids is not None:
+        visible = str(sum(1 for _ in scope.visible_leader_ids))
+    org = (scope.org_filter or {}).get("Organization") or (scope.org_filter or {}).get("organization") or ""
+    return "|".join([
+        report_type,
+        period.token,
+        period.start.isoformat(),
+        period.end.isoformat(),
+        str(campus or ""),
+        str(org),
+        str(scope.role),
+        str(scope.user_id),
+        str(scope.scope_owner_person_id or ""),
+        visible,
+        "super" if scope.is_super else "scoped",
+        variant,
+    ])
 
 PERIOD_TOKENS = [
     "today", "thisWeek", "thisMonth", "previous7", "previousWeek",
@@ -172,6 +209,32 @@ def _organization_scope(scope: ReportScope, organization: str | None) -> ReportS
     return scope
 
 
+async def _apply_scope_view(scope: ReportScope, view: str | None, current_user: dict) -> ReportScope:
+    """Allow admins/super admins to toggle between org-wide and personal/downline view."""
+    mode = str(view or "").strip().lower()
+    if mode not in {"personal", "my", "disciples", "downline", "self"}:
+        return scope
+    role = _normal_role(scope.role)
+    if not (scope.is_super or role == "admin"):
+        return scope
+    try:
+        org_filter = scope.org_filter
+        if not org_filter:
+            organization = current_user.get("Organization") or current_user.get("organization")
+            if organization:
+                org_filter = {"Organization": str(organization).strip()}
+        people = await asyncio.to_thread(load_people_for_organization, org_filter or {})
+        personal = build_report_scope(current_user, people)
+        # Keep selected org context for super admins.
+        if scope.org_filter and personal.org_filter is None:
+            personal = replace(personal, org_filter=scope.org_filter)
+        # If no person record was resolved, return an empty personal scope (not org-wide).
+        return personal
+    except Exception:
+        logger.exception("Unable to resolve personal reporting scope")
+        return replace(scope, visible_leader_ids=set())
+
+
 async def _dashboard_data(scope: ReportScope, period: ResolvedPeriod, campus: str | None) -> dict:
     start, end = _dates(period)
     return await asyncio.to_thread(
@@ -185,14 +248,56 @@ async def _dashboard_data(scope: ReportScope, period: ResolvedPeriod, campus: st
     )
 
 
-async def _service_target_data(scope: ReportScope, period: ResolvedPeriod) -> dict:
+async def _service_target_data(
+    scope: ReportScope,
+    period: ResolvedPeriod,
+    session_id: UUID | None = None,
+    actuals_service: str | None = None,
+) -> dict:
+    if bool(session_id) != bool(actuals_service):
+        raise HTTPException(
+            status_code=400,
+            detail="session_id and actuals_service must be provided together",
+        )
+
+    selected_week = None
+    if session_id and actuals_service:
+        try:
+            session = await asyncio.to_thread(
+                sb_get_global_service_session,
+                str(session_id),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        service_date = session["session_date"]
+        expected_service = {4: "friday", 6: "sunday"}.get(service_date.weekday())
+        if expected_service != actuals_service:
+            raise HTTPException(
+                status_code=400,
+                detail="actuals_service must match the selected event's Friday or Sunday date",
+            )
+        if not period.start <= service_date <= period.end:
+            raise HTTPException(
+                status_code=422,
+                detail="Selected event must fall within the report date range",
+            )
+        iso_year, iso_week, _ = service_date.isocalendar()
+        selected_week = f"{iso_year}-W{iso_week:02d}"
+
     rows = []
     for week_id in period_to_week_ids(period):
+        selected_session = (
+            {"session_id": str(session_id), "actuals_service": actuals_service}
+            if session_id and week_id == selected_week
+            else {}
+        )
         result = await asyncio.to_thread(
             sb_get_service_target_report,
             week_id,
             scope.org_filter,
             scope.visible_leader_ids,
+            **selected_session,
         )
         rows.extend(result.get("targets") or [])
     return {
@@ -232,16 +337,34 @@ async def _optional_dashboard_data(section: str, data_awaitable):
         return None
 
 
+async def _staff_intern_data(scope: ReportScope, period: ResolvedPeriod) -> dict:
+    start, end = _dates(period)
+    return await asyncio.to_thread(
+        fetch_staff_intern_service_targets,
+        scope.org_filter,
+        start,
+        end,
+        scope.visible_leader_ids,
+    )
+
+
 async def _report_envelope(
     report_type: str,
     scope: ReportScope,
     period: ResolvedPeriod,
     campus: str | None,
+    session_id: UUID | None = None,
+    actuals_service: str | None = None,
 ) -> ReportEnvelope:
     if report_type not in CATALOG_BY_TYPE:
         raise HTTPException(status_code=404, detail=f"Unknown report_type '{report_type}'")
     if not CATALOG_BY_TYPE[report_type].implemented:
         raise _not_implemented(report_type, f"The {report_type} report is not implemented.")
+    if report_type != "service_target" and (session_id or actuals_service):
+        raise HTTPException(
+            status_code=400,
+            detail="Global event actuals are only supported by the service_target report",
+        )
 
     try:
         if report_type in TRAINING_REPORT_TYPES:
@@ -254,10 +377,20 @@ async def _report_envelope(
             )
         if report_type == "staff_interns_youth":
             start, end = _dates(period)
-            payload = await asyncio.to_thread(
-                fetch_staff_report, scope.org_filter, start, end, scope.visible_leader_ids
+            payload, staff_intern = await asyncio.gather(
+                asyncio.to_thread(
+                    fetch_staff_report, scope.org_filter, start, end, scope.visible_leader_ids
+                ),
+                asyncio.to_thread(
+                    fetch_staff_intern_service_targets, scope.org_filter, start, end, scope.visible_leader_ids
+                ),
             )
-            return training_envelope(report_type, CATALOG_BY_TYPE[report_type].title, staff_view(payload), period)
+            view = staff_view(payload)
+            staff_intern_view = build_staff_intern_view(staff_intern)
+            view["kpis"] = [*view["kpis"], *staff_intern_view["kpis"]]
+            view["tables"] = [*view["tables"], *staff_intern_view["tables"]]
+            view["series"] = [*view["series"], *staff_intern_view["series"]]
+            return training_envelope(report_type, CATALOG_BY_TYPE[report_type].title, view, period)
         if report_type == "twelve_tasks":
             return twelve_tasks_envelope(await _twelve_tasks_data(scope, period), period)
         if report_type == "school_cell":
@@ -267,7 +400,10 @@ async def _report_envelope(
             )
             return school_cell_envelope(data, period)
         if report_type == "service_target":
-            return service_target_envelope(await _service_target_data(scope, period), period)
+            return service_target_envelope(
+                await _service_target_data(scope, period, session_id, actuals_service),
+                period,
+            )
         data = await _dashboard_data(scope, period, campus)
         return cells_graph_envelope(data, period, campus)
     except HTTPException:
@@ -293,17 +429,27 @@ async def get_reporting_dashboard(
     end_date: str | None = Query(None),
     campus: str | None = Query(None, min_length=1, max_length=120),
     organization: str | None = Query(None, min_length=1, max_length=120),
+    view: str | None = Query(None, pattern="^(all|personal|my|disciples|downline|self)$"),
+    current_user: dict = Depends(get_current_user),
     scope: ReportScope = Depends(get_report_scope),
 ):
     scope = _organization_scope(scope, organization)
+    scope = await _apply_scope_view(scope, view, current_user)
     resolved = _resolved_period(period, start_date, end_date)
+    cache_key = _report_cache_key(scope, "dashboard", resolved, campus)
+    cached = _report_cache.get(cache_key)
+    if cached and (time.monotonic() - cached[0]) < _REPORT_CACHE_TTL_SECONDS:
+        return cached[1]
     try:
-        data, service_data, twelve_data = await asyncio.gather(
+        data, service_data, twelve_data, staff_intern_data = await asyncio.gather(
             _dashboard_data(scope, resolved, campus),
             _optional_dashboard_data("Service Target", _service_target_data(scope, resolved)),
             _optional_dashboard_data("Twelve Tasks", _twelve_tasks_data(scope, resolved)),
+            _optional_dashboard_data("Staff/Interns", _staff_intern_data(scope, resolved)),
         )
-        return dashboard_envelope(data, resolved, campus, service_data, twelve_data)
+        result = dashboard_envelope(data, resolved, campus, service_data, twelve_data)
+        _report_cache[cache_key] = (time.monotonic(), result)
+        return result
     except HTTPException:
         raise
     except Exception as exc:
@@ -319,11 +465,27 @@ async def get_report(
     end_date: str | None = Query(None),
     campus: str | None = Query(None, min_length=1, max_length=120),
     organization: str | None = Query(None, min_length=1, max_length=120),
+    session_id: UUID | None = Query(None),
+    actuals_service: str | None = Query(None, pattern="^(friday|sunday)$"),
+    view: str | None = Query(None, pattern="^(all|personal|my|disciples|downline|self)$"),
+    current_user: dict = Depends(get_current_user),
     scope: ReportScope = Depends(get_report_scope),
 ):
     scope = _organization_scope(scope, organization)
+    scope = await _apply_scope_view(scope, view, current_user)
     resolved = _resolved_period(period, start_date, end_date)
-    return await _report_envelope(report_type, scope, resolved, campus)
+    # The selected global event changes the actuals, so it must be part of the
+    # cache key; otherwise a report cached without an event is reused for one.
+    variant = f"{session_id or ''}|{actuals_service or ''}"
+    cache_key = _report_cache_key(scope, report_type, resolved, campus, variant)
+    cached = _report_cache.get(cache_key)
+    if cached and (time.monotonic() - cached[0]) < _REPORT_CACHE_TTL_SECONDS:
+        return cached[1]
+    result = await _report_envelope(
+        report_type, scope, resolved, campus, session_id, actuals_service
+    )
+    _report_cache[cache_key] = (time.monotonic(), result)
+    return result
 
 
 @router.get("/reports/cells_graph/leader/{leader_id}", responses=REPORT_ERROR_RESPONSES)
@@ -333,8 +495,11 @@ async def get_cells_leader_drilldown(
     start_date: str | None = Query(None),
     end_date: str | None = Query(None),
     view: str = Query("downline", alias="scope", pattern="^(downline|direct)$"),
+    report_view: str | None = Query(None, alias="view", pattern="^(all|personal|my|disciples|downline|self)$"),
+    current_user: dict = Depends(get_current_user),
     scope: ReportScope = Depends(get_report_scope),
 ):
+    scope = await _apply_scope_view(scope, report_view, current_user)
     """A leader's cells plus those of every disciple beneath them (or direct disciples only)."""
     resolved = _resolved_period(period, start_date, end_date)
     ensure_visible(scope, leader_id)
@@ -359,8 +524,11 @@ async def get_cells_cell_drilldown(
     period: str | None = Query(None),
     start_date: str | None = Query(None),
     end_date: str | None = Query(None),
+    view: str | None = Query(None, pattern="^(all|personal|my|disciples|downline|self)$"),
+    current_user: dict = Depends(get_current_user),
     scope: ReportScope = Depends(get_report_scope),
 ):
+    scope = await _apply_scope_view(scope, view, current_user)
     """Stats for a single cell."""
     resolved = _resolved_period(period, start_date, end_date)
     try:
@@ -451,9 +619,14 @@ async def export_report(
     end_date: str | None = Query(None),
     campus: str | None = Query(None, min_length=1, max_length=120),
     organization: str | None = Query(None, min_length=1, max_length=120),
+    session_id: UUID | None = Query(None),
+    actuals_service: str | None = Query(None, pattern="^(friday|sunday)$"),
+    view: str | None = Query(None, pattern="^(all|personal|my|disciples|downline|self)$"),
+    current_user: dict = Depends(get_current_user),
     scope: ReportScope = Depends(get_report_scope),
 ):
     scope = _organization_scope(scope, organization)
+    scope = await _apply_scope_view(scope, view, current_user)
     resolved = _resolved_period(period, start_date, end_date)
     if report_type not in CATALOG_BY_TYPE:
         raise HTTPException(status_code=404, detail=f"Unknown report_type '{report_type}'")
@@ -488,7 +661,9 @@ async def export_report(
         raise _not_implemented(report_type, f"The {report_type} report is not implemented.")
     if format == "pdf":
         raise _not_implemented(report_type, "PDF export is not implemented.")
-    envelope = await _report_envelope(report_type, scope, resolved, campus)
+    envelope = await _report_envelope(
+        report_type, scope, resolved, campus, session_id, actuals_service
+    )
     filename = f"{report_type}_{resolved.start.isoformat()}_{resolved.end.isoformat()}.{format}"
     try:
         if format == "csv":
@@ -524,7 +699,10 @@ def _history_organization(scope: ReportScope, requested_organization: str | None
 
 def _history_query(scope: ReportScope, organization: str):
     query = supabase_admin.table("report_runs").select("*")
-    return query.eq("org", organization)
+    query = query.eq("org", organization)
+    if scope.visible_leader_ids is not None and scope.scope_owner_person_id:
+        query = query.eq("scope_owner_person_id", scope.scope_owner_person_id)
+    return query
 
 
 @router.post(
@@ -539,13 +717,22 @@ async def generate_report(
     end_date: str | None = Query(None),
     campus: str | None = Query(None, min_length=1, max_length=120),
     organization: str | None = Query(None, min_length=1),
+    session_id: UUID | None = Query(None),
+    actuals_service: str | None = Query(None, pattern="^(friday|sunday)$"),
     scope: ReportScope = Depends(get_report_scope),
 ):
     scope = _organization_scope(scope, organization)
     resolved = _resolved_period(period, start_date, end_date)
-    envelope = await _report_envelope(report_type, scope, resolved, campus)
+    envelope = await _report_envelope(
+        report_type, scope, resolved, campus, session_id, actuals_service
+    )
     payload = envelope.model_dump(mode="json")
     params = {"period": resolved.token, "start_date": resolved.start.isoformat(), "end_date": resolved.end.isoformat(), "campus": campus}
+    if session_id and actuals_service:
+        params.update({
+            "session_id": str(session_id),
+            "actuals_service": actuals_service,
+        })
     org = _history_organization(scope, organization)
     run = {
         "org": org,
@@ -553,6 +740,7 @@ async def generate_report(
         "params": params,
         "payload": payload,
         "generated_by": scope.user_id,
+        "scope_owner_person_id": scope.scope_owner_person_id,
     }
     try:
         result = await asyncio.to_thread(
@@ -575,6 +763,8 @@ async def get_reporting_history(
 ):
     try:
         org = _history_organization(scope, organization)
+        if scope.visible_leader_ids is not None and not scope.scope_owner_person_id:
+            return []
         result = await asyncio.to_thread(lambda: _history_query(scope, org).order("created_at", desc=True).limit(limit).execute())
         return result.data or []
     except HTTPException:
@@ -592,6 +782,8 @@ async def get_reporting_history_item(
 ):
     try:
         org = _history_organization(scope, organization)
+        if scope.visible_leader_ids is not None and not scope.scope_owner_person_id:
+            raise HTTPException(status_code=404, detail="Report run not found")
         query = _history_query(scope, org).eq("id", run_id).limit(1)
         result = await asyncio.to_thread(lambda: query.execute())
         row = (result.data or [None])[0]

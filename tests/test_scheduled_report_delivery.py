@@ -14,8 +14,9 @@ class FakeBucket:
     def upload(self, path, content, options):
         self.calls.append(("upload", path, content, options))
 
-    def get_public_url(self, path):
-        return f"{delivery.SUPABASE_URL}{delivery.PUBLIC_OBJECT_PREFIX}{path}"
+    def create_signed_url(self, path, expires_in):
+        self.calls.append(("signed_url", path, expires_in))
+        return {"signedURL": f"{delivery.SUPABASE_URL}{delivery.SIGNED_OBJECT_PREFIX}{path}?token=signed"}
 
     def remove(self, paths):
         path = paths[0]
@@ -166,8 +167,9 @@ def test_delivery_sends_to_all_recipients_then_rotates_previous_report(monkeypat
     assert all(item["report_name"] == "Cells Graph" for item in sent)
     assert all(item["next_run"] == "Thursday, 10 December 2026 at 07:00 SAST" for item in sent)
     assert calls[0][0] == "upload"
-    assert [call[0] for call in calls[1:3]] == ["email", "email"]
-    assert calls[3] == ("remove", "schedule-1/previous.pdf")
+    assert calls[1] == ("signed_url", calls[1][1], delivery.SIGNED_URL_EXPIRES_IN_SECONDS)
+    assert [call[0] for call in calls[2:4]] == ["email", "email"]
+    assert calls[4] == ("remove", "schedule-1/previous.pdf")
     assert calls[-1] == ("update",)
 
 
@@ -213,7 +215,7 @@ def test_previous_file_deletion_failure_does_not_fail_delivery(monkeypatch):
 
     link = delivery.deliver_scheduled_report(_schedule())
 
-    assert link.endswith(".pdf")
+    assert ".pdf?token=signed" in link
     assert any(call[0] == "update" for call in calls)
 
 

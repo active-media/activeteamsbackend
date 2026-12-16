@@ -9,6 +9,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
 
+from reporting_core.scope import filter_rows_to_visible_people, load_people_for_organization
 from supabase_helpers.supabase_connection import supabase_admin as supabase
 from supabase_helpers.weekly_buckets import build_week_buckets
 
@@ -132,27 +133,54 @@ def sb_get_tracked_people(
     # Supabase SDK rule: never filter on joined-table columns with .eq()/.ilike();
     # fetch and filter Organization in Python instead.
     # Join with People table to get gender
-    if rows:
-        person_ids = [str(r.get("person_id") or "") for r in rows if r.get("person_id")]
-        people_query = (
-            supabase.table("People")
-            .select("_id, Gender")
-            .in_("_id", person_ids)
-        )
-        people_result = people_query.execute().data or []
-        people_by_id = {str(p.get("_id")): p.get("Gender") or "" for p in people_result if p.get("_id")}
-        for row in rows:
-            pid = str(row.get("person_id") or "")
-            row["gender"] = people_by_id.get(pid, "")
-    else:
-        people_by_id = {}
-
     if org_filter:
         org_value = org_filter.get("Organization") or org_filter.get("organization")
         if org_value:
             rows = [r for r in rows if r.get("org") == org_value]
     if visible_leader_ids is not None:
-        rows = [row for row in rows if str(row.get("person_id") or "") in visible_leader_ids]
+        people = load_people_for_organization(org_filter)
+    else:
+        person_ids = list(dict.fromkeys(str(row.get("person_id") or "") for row in rows if row.get("person_id")))
+        people = (
+            supabase.table("People")
+            .select("_id, person_id, Gender, Organization")
+            .in_("_id", person_ids)
+            .execute()
+            .data or []
+        ) if person_ids else []
+        missing_ids = [
+            person_id for person_id in person_ids
+            if not any(
+                str(person.get("_id") or "") == person_id
+                or str(person.get("person_id") or "") == person_id
+                for person in people
+            )
+        ]
+        if missing_ids:
+            people.extend(
+                supabase.table("People")
+                .select("_id, person_id, Gender, Organization")
+                .in_("person_id", missing_ids)
+                .execute()
+                .data or []
+            )
+    people_by_id = {}
+    for person in people:
+        gender = person.get("Gender") or ""
+        if person.get("_id"):
+            people_by_id[str(person["_id"])] = gender
+        if person.get("person_id"):
+            people_by_id[str(person["person_id"])] = gender
+    for row in rows:
+        row["gender"] = people_by_id.get(str(row.get("person_id") or ""), "")
+    if visible_leader_ids is not None:
+        rows = filter_rows_to_visible_people(
+            rows,
+            {str(person_id) for person_id in visible_leader_ids},
+            people,
+            person_id_keys=("person_id",),
+            identity_keys=(),
+        )
 
     return rows
 
@@ -280,6 +308,23 @@ def _fetch_target_people(person_ids: list[str]) -> dict[str, dict]:
                 str(row["_id"]): row
                 for row in legacy_rows
                 if row.get("_id") is not None
+            }
+        )
+    still_missing = [person_id for person_id in person_ids if person_id not in people]
+    if still_missing:
+        alias_rows = (
+            supabase.table("People")
+            .select("_id, person_id, Name, Surname, Gender, Email")
+            .in_("person_id", still_missing)
+            .execute()
+            .data
+            or []
+        )
+        people.update(
+            {
+                str(row["person_id"]): row
+                for row in alias_rows
+                if row.get("person_id") is not None
             }
         )
     return people
@@ -468,15 +513,25 @@ def sb_get_twelve_tasks_report(
                 visible_leader_ids=visible_leader_ids,
             )
             leader_person_ids = {str(person["person_id"]) for person in leader_roster}
-            targets = [
-                row for row in targets
-                if row.get("is_default") or str(row["person_id"]) in leader_person_ids
-            ]
+            if visible_leader_ids is None:
+                targets = [
+                    row for row in targets
+                    if row.get("is_default") or str(row.get("person_id") or "") in leader_person_ids
+                ]
+            else:
+                targets = [
+                    row for row in targets
+                    if row.get("person_id") and str(row["person_id"]) in leader_person_ids
+                ]
         if visible_leader_ids is not None:
-            targets = [
-                row for row in targets
-                if row.get("is_default") or str(row["person_id"]) in visible_leader_ids
-            ]
+            people_rows = load_people_for_organization(org_filter)
+            targets = filter_rows_to_visible_people(
+                targets,
+                {str(person_id) for person_id in visible_leader_ids},
+                people_rows,
+                person_id_keys=("person_id",),
+                identity_keys=(),
+            )
         person_ids = list(
             dict.fromkeys(str(row["person_id"]) for row in targets if row.get("person_id"))
         )
