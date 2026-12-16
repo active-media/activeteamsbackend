@@ -60,10 +60,20 @@ def test_unknown_leader_is_empty():
     assert S.downline_ids("nobody", PEOPLE) == set()
 
 
-def test_existing_scope_walk_unchanged():
-    assert S._leader_ids({"email": "nash@x.org"}, PEOPLE) == S.downline_ids("nash", PEOPLE)
-    assert S._leader_ids({"user_id": "tegra"}, PEOPLE) == {"tegra", "wena", "benny"}
-    assert S._leader_ids({"email": "ghost@x.org"}, PEOPLE) == set()
+def test_reporting_scope_resolves_only_by_exact_email():
+    scope = S.build_report_scope(
+        {"role": "Leader @12", "Organization": "Org", "email": "NASH@x.org"},
+        PEOPLE,
+    )
+    assert scope.visible_leader_ids == S.downline_ids("nash", PEOPLE)
+    assert S.build_report_scope(
+        {"role": "leader", "Organization": "Org", "user_id": "tegra"},
+        PEOPLE,
+    ).visible_leader_ids == set()
+    assert S.build_report_scope(
+        {"role": "leader", "Organization": "Org", "email": "ghost@x.org"},
+        PEOPLE,
+    ).visible_leader_ids == set()
 
 
 def scope_for(uid):

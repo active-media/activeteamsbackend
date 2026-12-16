@@ -102,6 +102,97 @@ def _parse_event_id(event_id: str) -> tuple[str, Optional[str]]:
     parts = event_id.split("_", 1)
     return parts[0], parts[1] if len(parts) > 1 else None
 
+
+def _attach_attendee_leaders(
+    rows: list[dict],
+    attendees: list[dict],
+    profile_cache: Optional[dict[str, Optional[dict]]] = None,
+) -> None:
+    """Enrich history rows from attendees, then fall back to each person's profile."""
+    leaders_by_identifier: dict[tuple[str, str], dict] = {}
+    identifier_fields = ("person_id", "mongo_person_id", "mongo_id")
+    leader_field_aliases = {
+        "leader_at_1": ("leader_at_1", "leader1", "Leader @1"),
+        "leader_at_12": ("leader_at_12", "leader12", "Leader @12"),
+        "leader_at_144": ("leader_at_144", "leader144", "Leader @144"),
+    }
+    profile_cache = profile_cache if profile_cache is not None else {}
+
+    def leader_values(source: dict) -> dict:
+        values = {}
+        for field, aliases in leader_field_aliases.items():
+            values[field] = next(
+                (source.get(alias) for alias in aliases if source.get(alias)),
+                None,
+            )
+        return values
+
+    for attendee in attendees:
+        leaders = leader_values(attendee)
+
+        for field in identifier_fields:
+            value = attendee.get(field)
+            if value:
+                leaders_by_identifier[
+                    ("identifier", str(value).strip().casefold())
+                ] = leaders
+        email = attendee.get("email")
+        if email:
+            leaders_by_identifier[("email", str(email).strip().casefold())] = leaders
+
+    for row in rows:
+        leaders = None
+        for field in identifier_fields:
+            value = row.get(field)
+            if value:
+                leaders = leaders_by_identifier.get(
+                    ("identifier", str(value).strip().casefold())
+                )
+                if leaders:
+                    break
+        if not leaders:
+            email = row.get("email") or row.get("person_email")
+            if email:
+                leaders = leaders_by_identifier.get(("email", str(email).strip().casefold()))
+        if not leaders:
+            leaders = {}
+        for field, value in leaders.items():
+            if (not row.get(field) or str(row[field]).strip() == "-") and value:
+                row[field] = value
+
+        missing_fields = [
+            field
+            for field in leader_field_aliases
+            if not row.get(field) or str(row[field]).strip() == "-"
+        ]
+        if not missing_fields:
+            continue
+
+        for field in identifier_fields:
+            person_id = row.get(field)
+            if not person_id:
+                continue
+            cache_key = str(person_id).strip().casefold()
+            if cache_key not in profile_cache:
+                profile_cache[cache_key] = get_person_leader_fields(person_id)
+            profile = profile_cache[cache_key]
+            if not profile:
+                continue
+
+            for leader_field, value in leader_values(profile).items():
+                if (
+                    (not row.get(leader_field) or str(row[leader_field]).strip() == "-")
+                    and value
+                ):
+                    row[leader_field] = value
+
+            if all(
+                row.get(leader_field) and str(row[leader_field]).strip() != "-"
+                for leader_field in leader_field_aliases
+            ):
+                break
+
+
 import uuid
 async def _get_event_or_404(base_event_id: str):
     """Fetch a MongoDB event document or raise 404."""
@@ -677,34 +768,40 @@ async def service_checkin_remove_person(
             }
 
         # ── Remove new visitor ───────────────────────────────────────────────
-        elif checkin_type == "new_person":
+        elif checkin_type in ("new_person", "new_people"):
             mongo_id = remove_data.get("mongo_id")
-            if not mongo_id:
+            person_id = remove_data.get("person_id") or remove_data.get("id")
+            if not mongo_id and not person_id:
                 raise HTTPException(
                     status_code=400,
-                    detail="mongo_id is required for new person removal",
+                    detail="mongo_id or person_id is required for new person removal",
                 )
 
-            existing = (
+            q = (
                 supabase.table("event_new_people")
-                .select("id, name, surname, session_date")
+                .select("id, name, surname, session_date, mongo_id, person_id")
                 .eq("event_id", sb_event_id)
-                .eq("mongo_id", mongo_id)
-                .limit(1)
-                .execute()
             )
+            if mongo_id:
+                q = q.eq("mongo_id", mongo_id)
+            else:
+                q = q.eq("person_id", person_id)
+            existing = q.limit(1).execute()
             if not existing.data:
                 raise HTTPException(status_code=404, detail="Visitor not found")
             visitor = existing.data[0]
             session_date = visitor.get("session_date")
+            resolved_mongo_id = visitor.get("mongo_id") or mongo_id
+            resolved_person_id = visitor.get("person_id") or person_id
 
-            delete_resp = (
-                supabase.table("event_new_people")
-                .delete()
-                .eq("event_id", sb_event_id)
-                .eq("mongo_id", mongo_id)
-                .execute()
-            )
+            del_q = supabase.table("event_new_people").delete().eq("event_id", sb_event_id)
+            if resolved_mongo_id:
+                del_q = del_q.eq("mongo_id", resolved_mongo_id)
+            elif resolved_person_id:
+                del_q = del_q.eq("person_id", resolved_person_id)
+            else:
+                del_q = del_q.eq("id", visitor.get("id"))
+            delete_resp = del_q.execute()
             removed_record = delete_resp.data[0] if delete_resp.data else visitor
 
             count_q = (
@@ -715,9 +812,10 @@ async def service_checkin_remove_person(
             if is_recurring and session_date:
                 count_q = count_q.eq("session_date", session_date)
             count = (count_q.execute().count) or 0
+            removed_name = f"{visitor.get('name','')} {visitor.get('surname','')}".strip() or "Visitor"
 
             return {
-                "message": "Visitor removed from event",
+                "message": f"{removed_name} removed from event",
                 "type": "new_person",
                 "removed": removed_record,
                 "new_people_count": count,
@@ -1798,22 +1896,20 @@ async def get_service_checkin_events(
             )
             attendees = attendee_resp.data or []
             
+        profile_cache: dict[str, Optional[dict]] = {}
+        _attach_attendee_leaders(attendees, attendees, profile_cache)
+
         new_people_resp = (
             supabase.table("event_new_people")
             .select("*")
-            .eq("event_id", event_id)
+            .eq("session_id", session_id)
             .gte("added_at", datetime.strptime(session_date, "%Y-%m-%d"))
         )
         # if session_date:
         #     new_people_resp = new_people_resp.eq("session_date", session_date)
         new_people = new_people_resp.execute().data or []
         print('NEW PEOPLE RESP ======================>>>>>>>>>>>>>.', new_people)
-        for i in new_people:
-            for attendee in attendees:
-                if i.get("person_id") == attendee.get("person_id"):
-                    i["leader_at_1"] = attendee.get("leader_at_1")
-                    i["leader_at_12"] = attendee.get("leader_at_12")
-                    i["leader_at_144"] = attendee.get("leader_at_144")
+        _attach_attendee_leaders(new_people, attendees, profile_cache)
 
         cons_resp = (
             supabase.table("event_consolidations")
@@ -1823,12 +1919,7 @@ async def get_service_checkin_events(
         # if session_date:
         #     cons_resp = cons_resp.eq("session_date", session_date)
         consolidations = cons_resp.execute().data or []
-        for i in consolidations:
-            for attendee in attendees:
-                if i.get("person_id") == attendee.get("person_id"):
-                    i["leader_at_1"] = attendee.get("leader_at_1")
-                    i["leader_at_12"] = attendee.get("leader_at_12")
-                    i["leader_at_144"] = attendee.get("leader_at_144")
+        _attach_attendee_leaders(consolidations, attendees, profile_cache)
 
         event_payload = {
             **base_event,

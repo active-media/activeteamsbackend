@@ -890,6 +890,14 @@ async def update_task(
         if "assigned_to_user_id" in updated_task:
             payload["assigned_to_user_id"] = updated_task["assigned_to_user_id"]
 
+        # Support reassignment from Daily Tasks UI (name/leader fields may be sent).
+        if "leader_name" in updated_task:
+            payload["leader_name"] = updated_task["leader_name"]
+        if "leader_assigned" in updated_task:
+            payload["leader_assigned"] = updated_task["leader_assigned"]
+        if "assignedTo" in updated_task and isinstance(updated_task.get("assignedTo"), str):
+            payload["assignedTo"] = updated_task["assignedTo"]
+
         # Allow updating flattened contacted_person fields
         if "contacted_person" in updated_task:
             cp = updated_task["contacted_person"] or {}
@@ -993,35 +1001,33 @@ async def cleanup_orphaned_tasks(
 
 # Dashboard stats
 def _get_period_range(period: str):
-    from datetime import timedelta
     from calendar import monthrange
 
-    now   = datetime.utcnow()
-    today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    # Resolve relative periods on the SAST calendar, matching the date range
+    # the Daily Tasks frontend calculates for the same period token.
+    today = datetime.now(SAST).date()
 
     if period == "today":
-        return today.isoformat(), today.replace(hour=23, minute=59, second=59).isoformat()
+        return today, today
     if period == "thisWeek":
         start = today - timedelta(days=today.weekday())
-        return start.isoformat(), (start + timedelta(days=6, hours=23, minutes=59, seconds=59)).isoformat()
+        return start, start + timedelta(days=6)
     if period == "thisMonth":
         start = today.replace(day=1)
         _, last_day = monthrange(today.year, today.month)
-        return start.isoformat(), today.replace(day=last_day, hour=23, minute=59, second=59).isoformat()
+        return start, today.replace(day=last_day)
     if period == "previous7":
-        end   = (today - timedelta(days=1)).replace(hour=23, minute=59, second=59)
-        start = (end - timedelta(days=6)).replace(hour=0, minute=0, second=0)
-        return start.isoformat(), end.isoformat()
+        end = today - timedelta(days=1)
+        return end - timedelta(days=6), end
     if period == "previousWeek":
         last_monday = today - timedelta(days=today.weekday() + 7)
-        end         = (last_monday + timedelta(days=6)).replace(hour=23, minute=59, second=59)
-        return last_monday.isoformat(), end.isoformat()
+        return last_monday, last_monday + timedelta(days=6)
     if period == "previousMonth":
         year, month = today.year, today.month - 1
         if month == 0:
             month, year = 12, year - 1
         _, last_day = monthrange(year, month)
-        return datetime(year, month, 1).isoformat(), datetime(year, month, last_day, 23, 59, 59).isoformat()
+        return date(year, month, 1), date(year, month, last_day)
 
     raise ValueError(f"Invalid period '{period}'")
 
@@ -1037,7 +1043,9 @@ async def get_dashboard_quick_stats(
             raise HTTPException(status_code=403, detail="Organization not associated with user")
 
         is_super_admin = current_user.get("role") == "super_admin"
-        start_str, end_str = _get_period_range(period)
+        start_day, end_day = _get_period_range(period)
+        start_str, end_str = start_day.isoformat(), end_day.isoformat()
+        end_filter = f"{end_str}T23:59:59.999999"
 
         def base_query():
             q = supabase.table("Tasks").select("*")
@@ -1045,8 +1053,10 @@ async def get_dashboard_quick_stats(
                 q = q.eq('"Organization"', org_name)
             return q
 
-        period_rows    = (base_query().gte("followup_date", start_str).lte("followup_date", end_str).execute().data) or []
-        completed_rows = (base_query().gte('"completedAt"', start_str).lte('"completedAt"', end_str).execute().data) or []
+        # Use the same followup_date window as GET /tasks so the quick task
+        # count matches the Daily Tasks list for the same period.
+        period_rows    = (base_query().gte("followup_date", start_str).lte("followup_date", end_filter).execute().data) or []
+        completed_rows = (base_query().gte("completedAt", start_str).lte("completedAt", end_filter).execute().data) or []
         all_rows       = (supabase.table("Tasks").select('_id,status,"taskType","completedAt"')
                          .eq('"Organization"', org_name).execute().data) or [] if not is_super_admin else \
                          (supabase.table("Tasks").select('_id,status,"taskType","completedAt"').execute().data) or []
@@ -1092,7 +1102,7 @@ async def get_dashboard_quick_stats(
         return {
             "period":                          period,
             "date_range":                      {"start": start_str, "end": end_str},
-            "taskCount":                       total_tasks_all,
+            "taskCount":                       len(period_rows),
             "tasksDueInPeriod":                tasks_due_in_period,
             "tasksCompletedInPeriod":          tasks_completed_in_period,
             "totalCompletedTasks":             total_completed,

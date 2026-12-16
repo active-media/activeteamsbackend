@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import logging
 import uuid
 
@@ -31,9 +31,11 @@ def client(monkeypatch):
     app.router.on_shutdown = []
     app.router.lifespan_context = empty_lifespan
     app.dependency_overrides.clear()
+    reporting_routes._report_cache.clear()
     with TestClient(app, raise_server_exceptions=False) as test_client:
         yield test_client
     app.dependency_overrides.clear()
+    reporting_routes._report_cache.clear()
     app.router.on_startup = original_startup
     app.router.on_shutdown = original_shutdown
     app.router.lifespan_context = original_lifespan
@@ -312,15 +314,96 @@ def test_cells_graph_xlsx_receives_campus_and_resolved_dates(client, admin_scope
     assert "cells_graph_2025-02-01_2025-02-28.xlsx" in response.headers["content-disposition"]
 
 
+def test_service_target_report_uses_actuals_for_the_selected_global_service(
+    client, admin_scope, monkeypatch
+):
+    set_scope(admin_scope)
+    mock_calculators(monkeypatch)
+    session_id = "00000000-0000-0000-0000-000000000001"
+
+    monkeypatch.setattr(
+        reporting_routes,
+        "sb_get_global_service_session",
+        lambda _session_id: {"session_date": date(2025, 2, 7)},
+    )
+    calls = []
+
+    def service(week, org_filter, visible_ids=None, **kwargs):
+        calls.append((week, kwargs))
+        target = {
+            "leader_name": "Alex Leader",
+            "week_identifier": week,
+            "target_count": 10,
+        }
+        if kwargs:
+            target.update({"actual": 6, "service": "Friday"})
+        return {"targets": [target]}
+
+    monkeypatch.setattr(reporting_routes, "sb_get_service_target_report", service)
+
+    params = {
+        "period": "2025-02",
+        "session_id": session_id,
+        "actuals_service": "friday",
+    }
+    response = client.get("/reporting/reports/service_target", params=params)
+    csv_export = client.get(
+        "/reporting/reports/service_target/export",
+        params={**params, "format": "csv"},
+    )
+
+    assert response.status_code == 200
+    assert csv_export.status_code == 200
+    assert "6" in csv_export.text
+    table = response.json()["tables"][0]
+    selected_row = next(row for row in table["rows"] if row["week_identifier"] == "2025-W06")
+    assert selected_row["actual"] == 6
+    assert selected_row["service"] == "Friday"
+    assert all(
+        kwargs == ({"session_id": session_id, "actuals_service": "friday"} if week == "2025-W06" else {})
+        for week, kwargs in calls
+    )
+
+
+def test_service_target_report_rejects_mismatched_event_service(
+    client, admin_scope, monkeypatch
+):
+    set_scope(admin_scope)
+    mock_calculators(monkeypatch)
+    monkeypatch.setattr(
+        reporting_routes,
+        "sb_get_global_service_session",
+        lambda _session_id: {"session_date": date(2025, 2, 7)},
+    )
+
+    response = client.get(
+        "/reporting/reports/service_target",
+        params={
+            "period": "2025-02",
+            "session_id": "00000000-0000-0000-0000-000000000001",
+            "actuals_service": "sunday",
+        },
+    )
+
+    assert response.status_code == 400
+    assert "must match" in response.json()["detail"]
+
+
 def test_cells_export_fetcher_applies_campus_and_dates(monkeypatch):
     class Query:
         def __init__(self, rows):
             self.rows = rows
             self.filters = {}
             self.select_query = None
+            self.start = None
+            self.end = None
 
         def select(self, query):
             self.select_query = query
+            return self
+
+        def eq(self, key, value):
+            self.filters.setdefault("eq", {})[key] = value
             return self
 
         def gte(self, key, value):
@@ -331,31 +414,64 @@ def test_cells_export_fetcher_applies_campus_and_dates(monkeypatch):
             self.filters["lte"] = (key, value)
             return self
 
-        def execute(self):
-            return FakeResult(self.rows)
+        def in_(self, key, values):
+            self.filters["in"] = (key, values)
+            return self
 
-    rows = [
-        {"session_date": "2025-02-03", "week_identifier": "2025-W06", "checked_in_count": 10, "event_id": "north", "events": {"event_type_name": "Cells", "Organization": "Example Org", "location": "North", "event_leader": "Alex Leader"}},
-        {"session_date": "2025-02-03", "week_identifier": "2025-W06", "checked_in_count": 20, "event_id": "south", "events": {"event_type_name": "Cells", "Organization": "Example Org", "location": "South", "event_leader": "Alex Leader"}},
-        {"session_date": "2025-02-03", "week_identifier": "2025-W06", "checked_in_count": 30, "event_id": "other-org", "events": {"event_type_name": "Cells", "Organization": "Other Org", "location": "North", "event_leader": "Alex Leader"}},
+        def range(self, start, end):
+            self.start, self.end = start, end
+            return self
+
+        def execute(self):
+            rows = self.rows
+            if self.start is not None:
+                rows = rows[self.start:self.end + 1]
+            for key, value in self.filters.get("eq", {}).items():
+                rows = [row for row in rows if row.get(key) == value]
+            if "gte" in self.filters:
+                key, value = self.filters["gte"]
+                rows = [row for row in rows if row.get(key) >= value]
+            if "lte" in self.filters:
+                key, value = self.filters["lte"]
+                rows = [row for row in rows if row.get(key) <= value]
+            if "in" in self.filters:
+                key, values = self.filters["in"]
+                rows = [row for row in rows if row.get(key) in values]
+            return FakeResult(rows)
+
+    events = [
+        {"event_id": "north", "Organization": "Example Org", "location": "North", "event_leader": "Alex Leader", "is_school_cell": True, "running": True},
+        {"event_id": "south", "Organization": "Example Org", "location": "South", "event_leader": "Alex Leader", "is_school_cell": True, "running": True},
+        {"event_id": "other-org", "Organization": "Other Org", "location": "North", "event_leader": "Alex Leader", "is_school_cell": True, "running": True},
+    ]
+    sessions = [
+        {"session_date": "2025-02-03", "week_identifier": "2025-W06", "checked_in_count": 10, "event_id": "north"},
+        {"session_date": "2025-02-03", "week_identifier": "2025-W06", "checked_in_count": 20, "event_id": "south"},
+        {"session_date": "2025-02-03", "week_identifier": "2025-W06", "checked_in_count": 30, "event_id": "other-org"},
+        {"session_date": "2025-03-03", "week_identifier": "2025-W10", "checked_in_count": 40, "event_id": "north"},
     ]
 
     class Supabase:
         def __init__(self):
-            self.query = Query(rows)
+            self.queries = {
+                "events": Query(events),
+                "event_sessions": Query(sessions),
+            }
 
-        def table(self, _name):
-            return self.query
+        def table(self, name):
+            return self.queries[name]
 
     supabase = Supabase()
     monkeypatch.setattr("supabase_helpers.supabase_connection.supabase", supabase)
+    monkeypatch.setattr("supabase_helpers.supabase_connection.supabase_admin", supabase)
+    monkeypatch.setattr("supabase_helpers.excel_export.supabase", supabase)
 
     result = excel_export._get_weekly_cells_data(
         {"Organization": "Example Org"}, "2025-02-01", "2025-02-28", campus="North"
     )
 
     assert [row["event_id"] for row in result] == ["north"]
-    assert "events!event_sessions_event_id_fkey!inner(" in supabase.query.select_query
+    assert "event_leader_email" in supabase.queries["events"].select_query
 
 
 class FakeResult:
@@ -425,6 +541,7 @@ def test_generated_history_is_saved_scoped_and_fetchable(client, admin_scope, mo
     run_id = fake_history.rows[0]["id"]
     assert generated.json()["id"] == run_id
     assert fake_history.rows[0]["org"] == "Example Org"
+    assert fake_history.rows[0]["scope_owner_person_id"] is None
     assert client.get("/reporting/history").status_code == 200
     assert client.get(f"/reporting/history/{run_id}").status_code == 200
     assert fake_history.read_filters == [
@@ -436,6 +553,45 @@ def test_generated_history_is_saved_scoped_and_fetchable(client, admin_scope, mo
     other_org_response = client.get(f"/reporting/history/{run_id}")
     assert other_org_response.status_code == 404
     assert fake_history.read_filters[-1] == {"org": "Other Org", "id": run_id}
+
+
+def test_leader_history_is_owner_scoped_and_hides_legacy_runs(client, monkeypatch):
+    set_scope(ReportScope(
+        {"Organization": "Example Org"},
+        False,
+        "leaderAt12",
+        "leader-user",
+        {"leader-person", "descendant-person"},
+        "leader-person",
+    ))
+    fake_history = FakeHistoryClient()
+    fake_history.rows.extend([
+        {
+            "id": "owned-run", "org": "Example Org", "scope_owner_person_id": "leader-person",
+            "report_type": "twelve_tasks", "params": {}, "payload": {}, "generated_by": "leader-user",
+        },
+        {
+            "id": "other-run", "org": "Example Org", "scope_owner_person_id": "other-person",
+            "report_type": "twelve_tasks", "params": {}, "payload": {}, "generated_by": "other-user",
+        },
+        {
+            "id": "legacy-run", "org": "Example Org", "scope_owner_person_id": None,
+            "report_type": "twelve_tasks", "params": {}, "payload": {}, "generated_by": "admin-user",
+        },
+    ])
+    monkeypatch.setattr(reporting_routes, "supabase_admin", fake_history)
+
+    listed = client.get("/reporting/history")
+    guessed_other = client.get("/reporting/history/other-run")
+    guessed_legacy = client.get("/reporting/history/legacy-run")
+
+    assert listed.status_code == 200
+    assert [row["id"] for row in listed.json()] == ["owned-run"]
+    assert guessed_other.status_code == guessed_legacy.status_code == 404
+    assert all(
+        filters.get("scope_owner_person_id") == "leader-person"
+        for filters in fake_history.read_filters
+    )
 
 
 def test_history_list_preserves_cross_organization_403(client, admin_scope):

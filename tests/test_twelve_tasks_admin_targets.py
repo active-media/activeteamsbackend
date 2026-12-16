@@ -286,6 +286,39 @@ def test_actuals_fetch_all_matching_task_pages(monkeypatch):
     assert actuals == {"target-person": 1001}
 
 
+def test_scoped_twelve_tasks_hides_unowned_defaults_and_other_branches(monkeypatch):
+    targets = [
+        target("leader-1", 3),
+        target("child-1", 5),
+        target("sibling-1", 20),
+        target("parent-1", 30),
+        target(None, 100, is_default=True),
+    ]
+    people = [
+        {**person("leader-1"), "LeaderPath": ["parent-1", "leader-1"]},
+        {**person("child-1"), "LeaderPath": ["parent-1", "leader-1", "child-1"]},
+        {**person("sibling-1"), "LeaderPath": ["parent-1", "sibling-1"]},
+        {**person("parent-1"), "LeaderPath": ["parent-1"]},
+    ]
+    mock = MockSupabase(targets, people=people)
+    monkeypatch.setattr(twelve_tasks, "supabase", mock)
+    monkeypatch.setattr(
+        twelve_tasks,
+        "load_people_for_organization",
+        lambda _org_filter: people,
+    )
+
+    report = twelve_tasks.sb_get_twelve_tasks_report(
+        period="thisWeek",
+        org_filter={"Organization": ORG},
+        start_date=WEEK_START,
+        end_date=WEEK_END,
+        visible_leader_ids={"leader-1", "child-1"},
+    )
+
+    assert {row["person_id"] for row in report["rows"]} == {"leader-1", "child-1"}
+
+
 def test_actuals_count_captured_tasks_by_followup_date_regardless_of_status(monkeypatch):
     supabase = MockSupabase(
         targets=[target("person-1", 12)],
@@ -299,7 +332,7 @@ def test_actuals_count_captured_tasks_by_followup_date_regardless_of_status(monk
 
     report = report_for(monkeypatch, supabase, "thisWeek", WEEK_START, WEEK_END)
 
-    assert report["rows"][0]["this_week"] == 2
+    assert report["rows"][0]["this_week"] == 3
 
 
 def test_actuals_follow_daily_tasks_assignee_email_and_exclude_out_of_period(monkeypatch):
