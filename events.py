@@ -574,11 +574,7 @@ async def get_cell_events(
         personal_cells_params = {
             "p_event_type_id": event_type_id,
             "p_person_id": current_user.get("person_id"),
-
-            # "p_full_name":f"{current_user.get('name')} {current_user.get('surname')}",
-
-            "p_full_name": f"{current_user.get('name')} {current_user.get('surname')}",
-            # (Testing for sheets)
+            "p_full_name":f'{current_user.get("name")} {current_user.get("surname")}',
             "p_leader_email": user_email
         }
         

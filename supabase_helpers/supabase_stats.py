@@ -1460,25 +1460,32 @@ def sb_get_dashboard_comprehensive(
     ]
 
     # ── Fetch all Tasks touching the period ───────────────────────────────────
-    task_q = (
-        supabase.table("Tasks")
-        .select(
-            "_id, name, taskType, followup_date, completedAt, created_at, "
-            "status, assignedfor, assigned_to_email, type, "
-            "contacted_person_name, contacted_person_email, contacted_person_phone, "
-            "is_consolidation_task, consolidation_source, source_display, "
-            "person_name, person_surname, decision_display_name, priority"
-        )
-        .or_(
-            f"followup_date.gte.{start_iso},"
-            f"completedAt.gte.{start_iso},"
-            f"created_at.gte.{start_iso}"
-        )
-        .limit(5000)
+    task_cols = (
+        "_id, name, taskType, followup_date, completedAt, created_at, "
+        "status, assignedfor, assigned_to_email, type, "
+        "contacted_person_name, contacted_person_email, contacted_person_phone, "
+        "is_consolidation_task, consolidation_source, source_display, "
+        "person_name, person_surname, decision_display_name, priority"
     )
-    task_q = _apply_org(task_q, org_filter)
-    all_Tasks_raw = task_q.execute().data or []
-    all_Tasks_raw = _filter_task_rows(all_Tasks_raw, visible_leader_ids, org_filter)
+
+    def _tasks_in_window(column: str) -> list[dict]:
+        def task_query():
+            query = (
+                supabase.table("Tasks")
+                .select(task_cols)
+                .gte(column, start_iso)
+                .lte(column, end_iso)
+                .order("_id")
+            )
+            return _apply_org(query, org_filter)
+
+        return _execute_all_pages(task_query)
+
+    merged = {}
+    for column in ("followup_date", "completedAt", "created_at"):
+        for row in _tasks_in_window(column):
+            merged[str(row.get("_id"))] = row
+    all_Tasks_raw = list(merged.values())
 
     # ── Group Tasks by assignedfor (mirrors MongoDB $group stage) ─────────────
     groups: dict[str, list[dict]] = defaultdict(list)
