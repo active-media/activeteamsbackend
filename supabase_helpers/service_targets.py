@@ -138,7 +138,7 @@ def sb_get_service_target_report(
                 print(f"get_service_actuals result: HERE ===> {result.data}")
             except Exception as exc:
                 raise HTTPException(
-                    status_code=502,
+                    status_code=502, 
                     detail="Failed to retrieve service actuals",
                 ) from exc
             actuals = {

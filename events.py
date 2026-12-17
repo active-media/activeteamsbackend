@@ -3072,7 +3072,9 @@ async def update_persistent_attendees(
                 "is_checked_in": False,
                 "event_name": update_data.get("event_name", ""),
                 "session_id": update_data.get("session_id", ""),
-                "event_id": event_id
+                "event_id": event_id,
+                "is_persistent": True,
+                
             }
             print("Inserting associate into", table_name, new_associate)
             supabase.table(table_name).insert(new_associate).execute()
@@ -3576,7 +3578,7 @@ async def get_persistent_attendees(
                 table = "event_small_gatherings"
     
         persistent_attendees = supabase.rpc(query_function, per_params).execute().data
-        attendees = supabase.table(table).select("*").eq("session_id",session_id).eq("is_checked_in",True).execute().data
+        attendees = supabase.table(table).select("*").eq("session_id",session_id).eq("is_checked_in",True).eq("is_persistent",True).execute().data
       
         
 
