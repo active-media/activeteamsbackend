@@ -511,14 +511,20 @@ def _aggregate_reporting_dashboard(
             continue
         if session_day < first_day or session_day > last_day:
             continue
-        if str(session.get("status") or "complete").lower() != "complete":
+        # Option B: Only skip sessions explicitly marked as did_not_meet.
+        # Count all other sessions (complete, incomplete, NULL) so cells
+        # with any attendance are included in the trends.
+        if session.get("is_did_not_meet"):
+            continue
+        status = str(session.get("status") or "").lower()
+        if status == "did_not_meet":
             continue
         count = int(session.get("checked_in_count") or 0)
         campus_id = event_by_id[event_id].get("campus_id")
         sessions_by_event[event_id].append({
             "date": session_day.isoformat(),
             "attendance": count,
-            "status": "Complete",
+            "status": status or "incomplete",
         })
         total_attendance += count
         week_start = session_day - timedelta(days=session_day.weekday())
@@ -543,7 +549,15 @@ def _aggregate_reporting_dashboard(
     active_cells = []
     for event in events:
         event_id = str(event.get("event_id", ""))
-        if str(event.get("event_type_name") or "").lower() != "cells":
+        # Check multiple possible event type fields for flexibility
+        event_type = str(
+            event.get("event_type_name") 
+            or event.get("event_type") 
+            or event.get("type") 
+            or ""
+        ).lower()
+        # Only skip if it's clearly not a cell event (be more inclusive)
+        if event_type and event_type not in ("cells", "cell", "small_gatherings", "small gathering"):
             continue
         if event.get("is_active") is False:
             continue
@@ -581,6 +595,15 @@ def _aggregate_reporting_dashboard(
         for session in cell["sessions"]:
             session_day = date.fromisoformat(session["date"])
             week_start = session_day - timedelta(days=session_day.weekday())
+            # Handle case where week_start might not be in canonical_by_week
+            # (can happen with edge cases in yearly date ranges)
+            if week_start not in canonical_by_week:
+                # Try to find the closest valid week
+                logger.warning(
+                    f"Week start {week_start} not found in canonical weeks. "
+                    f"This might cause data to be missing from the report."
+                )
+                continue
             week_key = canonical_by_week[week_start].isoformat()
             leader["attendance_by_week"][week_key] += session["attendance"]
             cells_by_week[week_key].add(cell["id"])
@@ -589,6 +612,13 @@ def _aggregate_reporting_dashboard(
 
     week_labels = [week_label_by_key[key].isoformat() for key in week_keys]
     week_key_labels = [key.isoformat() for key in week_keys]
+    
+    # Log summary for debugging yearly reports
+    logger.info(
+        f"Dashboard aggregation: {len(active_cells)} active cells, "
+        f"{len(cells_by_week)} weeks with cell data, "
+        f"{len(week_key_labels)} total weeks in period"
+    )
 
     for leader in leaders_by_name.values():
         leader["average"] = round(leader["attendance"] / leader["sessions"], 1) if leader["sessions"] else 0
@@ -632,8 +662,15 @@ def sb_get_reporting_dashboard(
     visible_leader_ids: Optional[set[str]] = None,
     start_date: Optional[date] = None,
     end_date: Optional[date] = None,
+    event_type_filter: Optional[str] = None,
 ) -> dict:
-    """Fetch organization-scoped event/session data for the reporting dashboard."""
+    """Fetch organization-scoped event/session data for the reporting dashboard.
+
+    When ``event_type_filter`` is set (e.g. "cells"), attendance and trends are
+    scoped to only that event type instead of every event in the organization.
+    This is what makes the Cells report reflect cell attendance rather than a
+    blend of services, conferences and cells.
+    """
     if start_date and end_date:
         start = datetime.combine(start_date, datetime.min.time(), tzinfo=timezone.utc)
         end = datetime.combine(end_date, datetime.max.time(), tzinfo=timezone.utc)
@@ -682,6 +719,15 @@ def sb_get_reporting_dashboard(
     if campus:
         events = [event for event in events if str(event.get("campus_id")) == str(campus)]
 
+    # Scope attendance/trends to a single event type when requested (e.g. the
+    # Cells report should reflect cell attendance only, not all services/events).
+    if event_type_filter:
+        wanted = str(event_type_filter).strip().lower()
+        events = [
+            event for event in events
+            if str(event.get("event_type_name") or "").strip().lower() == wanted
+        ]
+
     event_ids = [str(event.get("event_id")) for event in events if event.get("event_id") is not None]
     if not event_ids:
         return _aggregate_reporting_dashboard(
@@ -689,10 +735,11 @@ def sb_get_reporting_dashboard(
         ) | {"new_visitors": 0}
 
     def sessions_query(from_date: date, to_date: date):
+        # Option B: Fetch ALL sessions except did_not_meet, so cells with
+        # any attendance are counted (not just those marked "complete").
         return lambda chunk: (
             supabase.table("event_sessions")
-            .select("event_id, session_date, status, checked_in_count, new_people_total")
-            .eq("status", "complete")
+            .select("session_id, event_id, session_date, status, checked_in_count, new_people_total, is_did_not_meet")
             .gte("session_date", from_date.isoformat())
             .lte("session_date", to_date.isoformat())
             .in_("event_id", chunk)

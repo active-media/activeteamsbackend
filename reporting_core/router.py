@@ -58,7 +58,11 @@ from auth.utils import get_current_user
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/reporting", tags=["Reporting API"])
 
-_REPORT_CACHE_TTL_SECONDS = 45
+# Reporting results are expensive to compute for wide date ranges (a full
+# year scans thousands of sessions). Cache them longer so repeat views and
+# dashboard drill-downs don't re-trigger the heavy query and hit Render's
+# request timeout.
+_REPORT_CACHE_TTL_SECONDS = 300
 _report_cache: dict[str, tuple[float, Any]] = {}
 
 
@@ -235,7 +239,12 @@ async def _apply_scope_view(scope: ReportScope, view: str | None, current_user: 
         return replace(scope, visible_leader_ids=set())
 
 
-async def _dashboard_data(scope: ReportScope, period: ResolvedPeriod, campus: str | None) -> dict:
+async def _dashboard_data(
+    scope: ReportScope,
+    period: ResolvedPeriod,
+    campus: str | None,
+    event_type_filter: str | None = None,
+) -> dict:
     start, end = _dates(period)
     return await asyncio.to_thread(
         sb_get_reporting_dashboard,
@@ -245,6 +254,7 @@ async def _dashboard_data(scope: ReportScope, period: ResolvedPeriod, campus: st
         scope.visible_leader_ids,
         date.fromisoformat(start),
         date.fromisoformat(end),
+        event_type_filter,
     )
 
 
@@ -404,7 +414,9 @@ async def _report_envelope(
                 await _service_target_data(scope, period, session_id, actuals_service),
                 period,
             )
-        data = await _dashboard_data(scope, period, campus)
+        # Cells Graph report: scope attendance/trends to cells only (not all
+        # services/events) so the numbers reflect cell activity specifically.
+        data = await _dashboard_data(scope, period, campus, event_type_filter="cells")
         return cells_graph_envelope(data, period, campus)
     except HTTPException:
         raise

@@ -942,10 +942,13 @@ async def cleanup_orphaned_tasks(
 ):
     """Remove consolidation tasks that no longer have a corresponding consolidation record."""
     try:
+        # Case-insensitive match: task types are stored inconsistently
+        # ("Consolidation" vs "consolidation"), so an exact-match here would
+        # silently skip orphaned tasks saved with a different casing.
         query = (
             supabase.table("Tasks")
             .select("*")
-            .eq('"taskType"', "consolidation")
+            .ilike('"taskType"', "consolidation")
             .not_.in_("status", ["completed", "cancelled", "deleted"])
         )
         if user_email:

@@ -217,7 +217,11 @@ def fetch_staff_report(org_filter, start, end, visible_leader_ids=None, category
     org = (org_filter or {}).get("Organization")
     roster = T._select("twelve_tasks_tracked_people", "*", eq={"active": True})
     if org:
-        roster = [r for r in roster if r.get("org") == org]
+        # Tracked people may be stored by org name OR org_id; match both so the
+        # roster is not silently empty (lazy import avoids a circular dependency).
+        from Reports.twelve_tasks import _resolve_org_ids
+        accepted = _resolve_org_ids(org)
+        roster = [r for r in roster if str(r.get("org") or "") in accepted]
     if category:
         roster = [r for r in roster if (r.get("category") or "").lower() == category.lower()]
     if not roster:

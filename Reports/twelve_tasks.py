@@ -109,6 +109,36 @@ def _iso(dt: datetime) -> str:
 # but never deletes their historical rows (soft delete via `active`).
 # ---------------------------------------------------------------------------
 
+def _resolve_org_ids(org_value: str) -> set[str]:
+    """Return every org_id that maps to the given organization name.
+
+    Tracked people have historically been stored using either the org name
+    ("Active Church") or the org_id ("69c63afc..."). Reports filter by name,
+    so we resolve the id(s) too and match both — otherwise the roster looks
+    empty. Uses the Users table as the name<->id mapping source.
+    """
+    if not org_value:
+        return set()
+    ids = {str(org_value)}
+    try:
+        users = (
+            supabase.table("Users")
+            .select("org_id")
+            .ilike("Organization", org_value)
+            .limit(50)
+            .execute()
+            .data
+            or []
+        )
+        for u in users:
+            oid = str(u.get("org_id") or "").strip()
+            if oid:
+                ids.add(oid)
+    except Exception:
+        logger.debug("Could not resolve org_id for %s", org_value, exc_info=True)
+    return ids
+
+
 def sb_get_tracked_people(
     leader12_id: Optional[str] = None,
     org_filter: Optional[dict] = None,
@@ -136,7 +166,8 @@ def sb_get_tracked_people(
     if org_filter:
         org_value = org_filter.get("Organization") or org_filter.get("organization")
         if org_value:
-            rows = [r for r in rows if r.get("org") == org_value]
+            accepted = _resolve_org_ids(org_value)
+            rows = [r for r in rows if str(r.get("org") or "") in accepted]
     if visible_leader_ids is not None:
         people = load_people_for_organization(org_filter)
     else:
@@ -185,13 +216,26 @@ def sb_get_tracked_people(
     return rows
 
 
-def sb_add_tracked_person(person_id: str, leader12_id: str, display_name: str, org: str) -> dict:
+def sb_add_tracked_person(
+    person_id: str,
+    leader12_id: str,
+    display_name: str,
+    org: str,
+    category: Optional[str] = None,
+) -> dict:
     """Admin action: add a person to the tracked roster.
 
     Starts at 0/0 — caller does not need to seed history rows.
     If the person was previously removed (active=False), this re-activates
     them (sets active=True) rather than inserting a duplicate row.
+
+    ``category`` is optional and is used by the Staff / Interns / Youth
+    report to group tracked people (e.g. "staff", "intern", "youth"). It is
+    only written when the twelve_tasks_tracked_people.category column exists,
+    so this stays safe before/after that migration is applied.
     """
+    category = (category or "").strip().lower() or None
+
     existing = (
         supabase.table("twelve_tasks_tracked_people")
         .select("person_id")
@@ -200,32 +244,55 @@ def sb_add_tracked_person(person_id: str, leader12_id: str, display_name: str, o
         .execute()
         .data
     )
+
+    def _payload(with_category: bool) -> dict:
+        data = {
+            "person_id": person_id,
+            "leader12_id": leader12_id,
+            "display_name": display_name,
+            "org": org,
+            "active": True,
+        }
+        if with_category and category:
+            data["category"] = category
+        return data
+
     if existing:
         # Re-activating someone previously removed — never insert a duplicate row.
+        try:
+            return (
+                supabase.table("twelve_tasks_tracked_people")
+                .update({**_payload(True), "added_at": _iso(datetime.now(timezone.utc))})
+                .eq("person_id", person_id)
+                .eq("leader12_id", leader12_id)
+                .execute()
+                .data
+            )
+        except Exception:
+            return (
+                supabase.table("twelve_tasks_tracked_people")
+                .update({k: v for k, v in _payload(False).items()})
+                .eq("person_id", person_id)
+                .eq("leader12_id", leader12_id)
+                .execute()
+                .data
+            )
+
+    try:
         return (
             supabase.table("twelve_tasks_tracked_people")
-            .update({"active": True, "display_name": display_name, "org": org})
-            .eq("person_id", person_id)
-            .eq("leader12_id", leader12_id)
+            .insert({**_payload(True), "added_at": _iso(datetime.now(timezone.utc))})
             .execute()
             .data
         )
-
-    return (
-        supabase.table("twelve_tasks_tracked_people")
-        .insert(
-            {
-                "person_id": person_id,
-                "leader12_id": leader12_id,
-                "display_name": display_name,
-                "org": org,
-                "active": True,
-                "added_at": _iso(datetime.now(timezone.utc)),
-            }
+    except Exception:
+        # category column not present yet — insert without it.
+        return (
+            supabase.table("twelve_tasks_tracked_people")
+            .insert({**_payload(False), "added_at": _iso(datetime.now(timezone.utc))})
+            .execute()
+            .data
         )
-        .execute()
-        .data
-    )
 
 
 def sb_remove_tracked_person(person_id: str, leader12_id: str) -> dict:
