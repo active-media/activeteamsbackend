@@ -1521,6 +1521,7 @@ def sb_get_dashboard_comprehensive(
     """
     start, end = _period_range(period, start_date, end_date)
     start_day, end_day = start.date().isoformat(), end.date().isoformat()
+    start_iso, end_iso = _iso(start), _iso(end)
     overdue_end_date = datetime.now(_SAST).date().isoformat()
 
     # ── Overdue cells ─────────────────────────────────────────────────────────
