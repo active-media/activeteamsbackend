@@ -27,11 +27,15 @@ def sb_get_school_cell_report(
     rows = _get_weekly_cells_data(org_filter, start_date, end_date, visible_leader_ids)
 
     # Build weekly data summary
+    # Track unique event_ids per week to count unique cells, not sessions
     weekly_data: dict[str, dict] = {}
+    weekly_event_ids: dict[str, set] = {}
+    
     for row in rows:
         wk = row.get("week_identifier", "")
         if not wk:
             continue
+        
         if wk not in weekly_data:
             weekly_data[wk] = {
                 "week_identifier": wk,
@@ -39,8 +43,16 @@ def sb_get_school_cell_report(
                 "cell_count": 0,
                 "attendance": 0,
             }
-        weekly_data[wk]["cell_count"] = weekly_data[wk].get("cell_count", 0) + 1
-        weekly_data[wk]["attendance"] = weekly_data[wk].get("attendance", 0) + (row.get("checked_in_count") or 0)
+            weekly_event_ids[wk] = set()
+        
+        # Count unique cells (event_ids) per week, not total sessions
+        event_id = row.get("event_id")
+        if event_id and event_id not in weekly_event_ids[wk]:
+            weekly_event_ids[wk].add(event_id)
+            weekly_data[wk]["cell_count"] += 1
+        
+        # Sum attendance across all sessions in the week
+        weekly_data[wk]["attendance"] += (row.get("checked_in_count") or 0)
 
     # Build leader data
     leaders: dict[str, dict] = {}
