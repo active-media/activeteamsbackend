@@ -75,6 +75,7 @@ app.add_middleware(
         "https://activeteamsbackend-production.up.railway.app",
         "https://activeteamsbackend.onrender.com",
         "https://active-teams-frontend.onrender.com"
+        "https://activeteamsbackend-y4th.onrender.com"
     ],
     allow_credentials=True,
     allow_methods=["*"],
